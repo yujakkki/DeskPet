@@ -17,6 +17,7 @@
 | `preview/` | 截图、GIF、对比图（产物，130MB+） | **别读**，除非用户指定某张图 |
 | `state/` `logs/` | 运行态的撤销记录与日志 | **别读**，排障时才看 |
 | `_research/` | 别人的参考仓库（`_research/deskland`） | **别读**，除非要找设计参考 |
+| `openspec/` | **规范层**：`specs/` 是当前行为契约，`changes/` 是尚未落地的变更提案 | 改行为前读对应 spec；有新需求先开 change，别直接改代码 |
 | `.workbuddy/` | 跨会话项目记忆 | 自动注入，**别手改** |
 
 ## 入口
@@ -43,3 +44,5 @@
 `Filee/`、`Filee-source/`、`Filee-2.5.0-win-Portable.zip` 已移入 `vendor/`，
 `config/settings.json` 的 `filee_dir` 改为 `vendor/Filee`（`find_cli` 按项目根解析，已验证）。
 `_research/deskland` 因被进程占用暂未改名，保持原位。新增 `.gitignore` 与 git 仓库。
+同日初始化 OpenSpec（`.agents/skills/`、`openspec/`），已写入 `scene-defaults` 与
+`desktop-layer` 两份行为契约，`openspec validate --specs` 通过。
