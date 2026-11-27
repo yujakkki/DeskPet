@@ -1,0 +1,460 @@
+"""真正的桌面壁纸层窗口：挂在 `SHELLDLL_DefView` 正下方，图标压在我们上面。
+
+## 为什么必须这样写
+
+本机 Windows 11 25H2（build 26200）实测，只有**一种**写法能上屏：
+
+    创建时就带 parent + WS_CHILD + WS_EX_LAYERED
+
+    hwnd = CreateWindowExW(WS_EX_LAYERED, class, name,
+                           WS_CHILD | WS_VISIBLE,
+                           x, y, w, h, progman, ...)
+    SetWindowPos(hwnd, defview, ...)      # 插到图标层正下方
+    SetLayeredWindowAttributes(hwnd, 0, 255, LWA_ALPHA)
+
+踩过的四种失败写法（都别再试）：
+
+| 写法 | 结果 |
+|---|---|
+| 先建顶层窗口，再 `SetParent(progman)` | 不上屏 |
+| 建成 `WS_CHILD` 但**不带** `WS_EX_LAYERED` | 不上屏 |
+| 带 `WS_EX_LAYERED`，用 `UpdateLayeredWindow`（逐像素 alpha） | 不上屏 |
+| 挂 `WorkerW`（系统壁纸层） | 不上屏 |
+
+原因：`Progman` 带 `WS_EX_NOREDIRECTIONBITMAP`，没有 GDI 后备位图。分层子窗口走的是
+DWM 的另一条合成路径，`SetLayeredWindowAttributes` 把它接进来；`UpdateLayeredWindow`
+在这条链路上则不生效。
+
+## 绘制方式
+
+不交给 Qt 管这个 HWND（Qt 建窗时无法指定 `WS_EX_LAYERED`）。这里自己建窗，
+调用方把一张 Pillow 图交进来，内部转换成 32bpp BGRA 写进 DIB，`WM_PAINT` 里
+`BitBlt` 一次。1920×1080 一次约 3–5 ms。
+
+Qt 仍然负责机器人窗口和所有 UI；这一层只认 Pillow 图。
+"""
+from __future__ import annotations
+
+import ctypes
+from ctypes import wintypes
+from dataclasses import dataclass
+
+from PIL import Image
+
+from .win32defs import (
+    GWL_EXSTYLE, GWL_STYLE, SWP_NOACTIVATE, SWP_SHOWWINDOW, WS_CHILD, WS_VISIBLE,
+    kernel32, user32,
+)
+from .window_host import (
+    DesktopHostUnavailable, children_in_z_order, class_name, find_desktop_layers,
+    screen_to_client, window_rect,
+)
+
+# ---- 新增的 Win32 声明（只这个模块用，别散出去） ----
+user32.CreateWindowExW.argtypes = [
+    wintypes.DWORD, wintypes.LPCWSTR, wintypes.LPCWSTR, wintypes.DWORD,
+    ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int,
+    wintypes.HWND, wintypes.HMENU, wintypes.HINSTANCE, wintypes.LPVOID,
+]
+user32.CreateWindowExW.restype = wintypes.HWND
+user32.RegisterClassW.argtypes = [ctypes.c_void_p]
+user32.RegisterClassW.restype = wintypes.ATOM
+user32.DestroyWindow.argtypes = [wintypes.HWND]
+user32.DestroyWindow.restype = wintypes.BOOL
+user32.InvalidateRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT), wintypes.BOOL]
+user32.UpdateWindow.argtypes = [wintypes.HWND]
+user32.BeginPaint.argtypes = [wintypes.HWND, ctypes.c_void_p]
+user32.BeginPaint.restype = wintypes.HDC
+user32.EndPaint.argtypes = [wintypes.HWND, ctypes.c_void_p]
+user32.GetClientRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
+user32.SetLayeredWindowAttributes.argtypes = [
+    wintypes.HWND, wintypes.COLORREF, ctypes.c_ubyte, wintypes.DWORD,
+]
+user32.SetLayeredWindowAttributes.restype = wintypes.BOOL
+
+_gdi = ctypes.WinDLL("gdi32", use_last_error=True)
+_gdi.CreateCompatibleDC.argtypes = [wintypes.HDC]
+_gdi.CreateCompatibleDC.restype = wintypes.HDC
+_gdi.CreateDIBSection.argtypes = [
+    wintypes.HDC, ctypes.c_void_p, wintypes.UINT,
+    ctypes.POINTER(ctypes.c_void_p), wintypes.HANDLE, wintypes.DWORD,
+]
+_gdi.CreateDIBSection.restype = wintypes.HBITMAP
+_gdi.SelectObject.argtypes = [wintypes.HDC, wintypes.HGDIOBJ]
+_gdi.SelectObject.restype = wintypes.HGDIOBJ
+_gdi.DeleteObject.argtypes = [wintypes.HGDIOBJ]
+_gdi.DeleteDC.argtypes = [wintypes.HDC]
+_gdi.BitBlt.argtypes = [wintypes.HDC, ctypes.c_int, ctypes.c_int, ctypes.c_int,
+                        ctypes.c_int, wintypes.HDC, ctypes.c_int, ctypes.c_int, wintypes.DWORD]
+_gdi.BitBlt.restype = wintypes.BOOL
+user32.GetDC.argtypes = [wintypes.HWND]
+user32.GetDC.restype = wintypes.HDC
+user32.ReleaseDC.argtypes = [wintypes.HWND, wintypes.HDC]
+
+WS_EX_LAYERED = 0x00080000
+WS_EX_NOACTIVATE = 0x08000000
+WS_EX_TOOLWINDOW = 0x00000080
+LWA_ALPHA = 0x02
+WM_PAINT = 0x000F
+WM_ERASEBKGND = 0x0014
+WM_NCHITTEST = 0x0084
+WM_DESTROY = 0x0002
+HTTRANSPARENT = -1
+SRCCOPY = 0x00CC0020
+WS_POPUP = 0x80000000
+
+CLASS_NAME = "SeaPetWallpaperLayer"
+_hinst = kernel32.GetModuleHandleW(None)
+
+
+class _PAINTSTRUCT(ctypes.Structure):
+    _fields_ = [
+        ("hdc", wintypes.HDC), ("fErase", wintypes.BOOL), ("rcPaint", wintypes.RECT),
+        ("fRestore", wintypes.BOOL), ("fIncUpdate", wintypes.BOOL),
+        ("rgbReserved", ctypes.c_byte * 32),
+    ]
+
+
+class _BITMAPINFOHEADER(ctypes.Structure):
+    _fields_ = [
+        ("biSize", wintypes.DWORD), ("biWidth", wintypes.LONG),
+        ("biHeight", wintypes.LONG), ("biPlanes", wintypes.WORD),
+        ("biBitCount", wintypes.WORD), ("biCompression", wintypes.DWORD),
+        ("biSizeImage", wintypes.DWORD), ("biXPelsPerMeter", wintypes.LONG),
+        ("biYPelsPerMeter", wintypes.LONG), ("biClrUsed", wintypes.DWORD),
+        ("biClrImportant", wintypes.DWORD),
+    ]
+
+
+class _WNDCLASSW(ctypes.Structure):
+    _fields_ = [
+        ("style", wintypes.UINT), ("lpfnWndProc", ctypes.c_void_p),
+        ("cbClsExtra", ctypes.c_int), ("cbWndExtra", ctypes.c_int),
+        ("hInstance", wintypes.HINSTANCE), ("hIcon", wintypes.HICON),
+        ("hCursor", wintypes.HANDLE), ("hbrBackground", wintypes.HBRUSH),
+        ("lpszMenuName", wintypes.LPCWSTR), ("lpszClassName", wintypes.LPCWSTR),
+    ]
+
+
+WNDPROC = ctypes.WINFUNCTYPE(
+    ctypes.c_ssize_t, wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM
+)
+
+_instances: dict[int, "WallpaperLayer"] = {}
+_proc_ref: list = []
+
+
+def _wnd_proc(hwnd, msg, wparam, lparam):
+    layer = _instances.get(hwnd)
+    if msg == WM_PAINT:
+        ps = _PAINTSTRUCT()
+        hdc = user32.BeginPaint(hwnd, ctypes.byref(ps))
+        if layer is not None and hdc:
+            layer._blit(hdc)
+        user32.EndPaint(hwnd, ctypes.byref(ps))
+        return 0
+    if msg == WM_ERASEBKGND:
+        return 1
+    if msg == WM_NCHITTEST:
+        # 鼠标穿透：图标层在我们上面，正常点击本来也到不了这里，
+        # 但桌面空白处右键也不该被我们吃掉。
+        return HTTRANSPARENT
+    if msg == WM_DESTROY:
+        _instances.pop(hwnd, None)
+        return 0
+    return user32.DefWindowProcW(hwnd, msg, wparam, lparam)
+
+
+def _ensure_class() -> bool:
+    if _proc_ref:
+        return True
+    proc = WNDPROC(_wnd_proc)
+    cls = _WNDCLASSW()
+    cls.lpfnWndProc = ctypes.cast(proc, ctypes.c_void_p)
+    cls.hInstance = _hinst
+    cls.lpszClassName = CLASS_NAME
+    atom = user32.RegisterClassW(ctypes.byref(cls))
+    if not atom and ctypes.get_last_error() not in (0, 1410):  # 1410 = 已注册
+        return False
+    _proc_ref.append(proc)          # 必须保活，否则回调被 GC 掉会直接崩
+    return True
+
+
+@dataclass
+class LayerState:
+    ok: bool
+    hwnd: int
+    z_index: int
+    defview_z: int
+    rect: tuple[int, int, int, int]
+    note: str = ""
+
+
+class WallpaperLayer:
+    """一块挂在图标下方的整屏画布。只认 Pillow 图，不依赖 Qt。"""
+
+    def __init__(self, screen_rect: tuple[int, int, int, int], logger=None):
+        self.screen_rect = tuple(int(v) for v in screen_rect)
+        self._log = logger
+        self.hwnd = 0
+        self._mem_dc = 0
+        self._bmp = 0
+        self._bits = ctypes.c_void_p()
+        self._size = (0, 0)
+        self._img: Image.Image | None = None
+        self._screen_dc = 0
+        self._error = ""
+
+    # ---------- 生命周期 ----------
+    def create(self) -> bool:
+        if not _ensure_class():
+            self._error = f"RegisterClass 失败 err={ctypes.get_last_error()}"
+            self._say(self._error)
+            return False
+        try:
+            layers = find_desktop_layers()
+        except DesktopHostUnavailable as exc:
+            self._error = str(exc)
+            self._say(self._error)
+            return False
+
+        left, top, right, bottom = self.screen_rect
+        w, h = right - left, bottom - top
+        x, y = screen_to_client(layers.progman, left, top)
+
+        ex = WS_EX_LAYERED | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW
+        hwnd = user32.CreateWindowExW(
+            ex, CLASS_NAME, "SeaPet", WS_CHILD | WS_VISIBLE,
+            x, y, w, h, layers.progman, None, _hinst, None,
+        )
+        if not hwnd:
+            self._error = f"CreateWindowEx 失败 err={ctypes.get_last_error()}"
+            self._say(self._error)
+            return False
+
+        self.hwnd = hwnd
+        _instances[hwnd] = self
+
+        user32.SetWindowPos(hwnd, layers.defview, x, y, w, h,
+                            SWP_NOACTIVATE | SWP_SHOWWINDOW)
+        # 255 = 完全不透明。分层标志本身就是上屏的前提，透明度只是副产品。
+        user32.SetLayeredWindowAttributes(hwnd, 0, 255, LWA_ALPHA)
+        self._init_surface(w, h)
+        self._say(f"create hwnd=0x{hwnd:X} 屏幕矩形={self.screen_rect} "
+                  f"本地=({x},{y},{x + w},{y + h}) z 已插到 defview 之后")
+        return True
+
+    def close(self) -> None:
+        self._release_surface()
+        if self.hwnd and user32.IsWindow(self.hwnd):
+            _instances.pop(self.hwnd, None)
+            user32.DestroyWindow(self.hwnd)
+        self.hwnd = 0
+
+    @property
+    def alive(self) -> bool:
+        return bool(self.hwnd) and bool(user32.IsWindow(self.hwnd))
+
+    # ---------- 画面 ----------
+    def _init_surface(self, w: int, h: int) -> None:
+        self._release_surface()
+        self._screen_dc = user32.GetDC(None)
+        bi = _BITMAPINFOHEADER()
+        bi.biSize = ctypes.sizeof(_BITMAPINFOHEADER)
+        bi.biWidth = w
+        bi.biHeight = -h                 # 负值 = 自上而下，和 Pillow 行序一致
+        bi.biPlanes = 1
+        bi.biBitCount = 32
+        bi.biCompression = 0             # BI_RGB
+        self._bmp = _gdi.CreateDIBSection(
+            self._screen_dc, ctypes.byref(bi), 0, ctypes.byref(self._bits), None, 0
+        )
+        self._mem_dc = _gdi.CreateCompatibleDC(self._screen_dc)
+        _gdi.SelectObject(self._mem_dc, self._bmp)
+        self._size = (w, h)
+        # 建面时先填黑，避免第一帧出现未初始化内存的花屏
+        if self._bits:
+            ctypes.memset(self._bits, 0, w * h * 4)
+
+    def _release_surface(self) -> None:
+        if self._mem_dc:
+            _gdi.DeleteDC(self._mem_dc)
+            self._mem_dc = 0
+        if self._bmp:
+            _gdi.DeleteObject(self._bmp)
+            self._bmp = 0
+        if self._screen_dc:
+            user32.ReleaseDC(None, self._screen_dc)
+            self._screen_dc = 0
+        self._bits = ctypes.c_void_p()
+
+    def set_image(self, img: Image.Image, repaint: bool = True) -> None:
+        """交一张图进来。尺寸不符会先缩放到画布尺寸。"""
+        w, h = self._size
+        if not w or not h:
+            return
+        if img.size != (w, h):
+            img = img.resize((w, h), Image.LANCZOS)
+        if img.mode != "RGB":
+            img = img.convert("RGB")
+        self._img = img
+        if not self._bits:
+            return
+        raw = img.convert("RGBA").tobytes("raw", "BGRA")
+        ctypes.memmove(self._bits, raw, w * h * 4)
+        if repaint:
+            self.repaint()
+
+    def set_region(self, img: Image.Image, box: tuple[int, int, int, int],
+                   repaint: bool = True) -> None:
+        """只更新屏幕矩形 `box`（屏幕坐标）那一块，并只让那块重画。
+
+        动画层的整条性能命脉都在这：1920×1080 整屏 memmove 是 12.4MB，
+        而一条沿岸的浪带通常只有 1920×80 = 0.6MB，差 20 倍。
+        `InvalidateRect` 也只标记这一条，Explorer 不会去重画整片图标区。
+
+        注意 DIB 是自上而下的 32bpp，行跨距 = 宽×4，不是紧凑排布，
+        所以必须逐行拷贝，不能一次 memmove 整块。
+        """
+        w, h = self._size
+        if not w or not h or not self._bits:
+            return
+        left, top, right, bottom = box
+        # 裁到画布内（浪跑到屏幕外是正常的）
+        l = max(0, min(w, left))
+        t = max(0, min(h, top))
+        r = max(l, min(w, right))
+        b = max(t, min(h, bottom))
+        if r <= l or b <= t:
+            return
+        bw, bh = r - l, b - t
+        if img.size != (bw, bh):
+            img = img.resize((bw, bh), Image.NEAREST)
+        if img.mode != "RGB":
+            img = img.convert("RGB")
+
+        raw = img.convert("RGBA").tobytes("raw", "BGRA")
+        stride = w * 4
+        base = self._bits.value if isinstance(self._bits, ctypes.c_void_p) else self._bits
+        src = 0
+        row_bytes = bw * 4
+        for y in range(t, b):
+            dst = base + y * stride + l * 4
+            ctypes.memmove(dst, raw[src:src + row_bytes], row_bytes)
+            src += row_bytes
+
+        if repaint and self.alive:
+            rc = wintypes.RECT(l, t, r, b)
+            user32.InvalidateRect(self.hwnd, ctypes.byref(rc), False)
+            user32.UpdateWindow(self.hwnd)
+
+    def set_regions(self, patches, repaint: bool = True) -> None:
+        """一次写多块，最后只触发一次重绘。
+
+        为什么会需要：海鸥和船是**若干个分散的小块**，一块一块 `set_region`
+        会让每次调用都走一遍 `InvalidateRect` + `UpdateWindow`，
+        几秒钟就是几百次 WM_PAINT。这里先写完所有块，再统一 invalidate。
+        `WM_PAINT` 里的 `_blit` 本来就是整屏 BitBlt，所以合并成一次反而更省。
+
+        patches: [(img, box), ...]，box 是屏幕坐标。
+        """
+        if not patches:
+            return
+        rects = []
+        for img, box in patches:
+            self.set_region(img, box, repaint=False)
+            rects.append(box)
+        if repaint and self.alive:
+            w, h = self._size
+            for left, top, right, bottom in rects:
+                l = max(0, min(w, left))
+                t = max(0, min(h, top))
+                r = max(l, min(w, right))
+                b = max(t, min(h, bottom))
+                if r <= l or b <= t:
+                    continue
+                rc = wintypes.RECT(l, t, r, b)
+                user32.InvalidateRect(self.hwnd, ctypes.byref(rc), False)
+            user32.UpdateWindow(self.hwnd)
+
+    def repaint(self) -> None:
+        if not self.alive:
+            return
+        user32.InvalidateRect(self.hwnd, None, False)
+        user32.UpdateWindow(self.hwnd)
+
+    def _blit(self, hdc) -> None:
+        w, h = self._size
+        if self._mem_dc and w and h:
+            _gdi.BitBlt(hdc, 0, 0, w, h, self._mem_dc, 0, 0, SRCCOPY)
+
+    # ---------- 层级 ----------
+    def verify(self) -> tuple[bool, str]:
+        if not self.alive:
+            return False, f"hwnd 失效（0x{self.hwnd:X}）—— Explorer 重启会连带销毁子窗口"
+        try:
+            layers = find_desktop_layers()
+        except DesktopHostUnavailable as exc:
+            return False, f"找不到桌面宿主：{exc}"
+
+        parent = user32.GetParent(self.hwnd)
+        if parent != layers.progman and parent != layers.host:
+            return False, f"父窗口变了：0x{(parent or 0):X}({class_name(parent) if parent else '-'})"
+
+        kids = children_in_z_order(parent)
+        try:
+            mine = kids.index(self.hwnd)
+            dev = kids.index(layers.defview)
+        except ValueError:
+            return False, "不在宿主的子窗口列表里"
+        if mine < dev:
+            return False, f"跑到图标层上面了（z={mine} < defview z={dev}）"
+
+        rect = window_rect(self.hwnd)
+        want = self.screen_rect
+        if any(abs(a - b) > 1 for a, b in zip(rect, want)):
+            return False, f"矩形偏移 {rect} ≠ {want}"
+        return True, f"ok z={mine} (defview z={dev}) rect={rect}"
+
+    def repair(self) -> bool:
+        ok, reason = self.verify()
+        if ok:
+            return True
+        self._say(f"repair 触发：{reason}")
+        if not self.alive:
+            self.close()
+            return self.create()
+        try:
+            layers = find_desktop_layers()
+        except DesktopHostUnavailable:
+            return False
+        left, top, right, bottom = self.screen_rect
+        x, y = screen_to_client(layers.host, left, top)
+        ok = bool(user32.SetWindowPos(
+            self.hwnd, layers.defview, x, y, right - left, bottom - top,
+            SWP_NOACTIVATE | SWP_SHOWWINDOW,
+        ))
+        if ok:
+            self.repaint()
+        return ok
+
+    # ---------- 诊断 ----------
+    def state(self) -> LayerState:
+        ok, note = self.verify()
+        z = dev = -1
+        rect = (0, 0, 0, 0)
+        if self.alive:
+            parent = user32.GetParent(self.hwnd) or 0
+            kids = children_in_z_order(parent)
+            if self.hwnd in kids:
+                z = kids.index(self.hwnd)
+            try:
+                dev = kids.index(find_desktop_layers().defview)
+            except (ValueError, DesktopHostUnavailable):
+                dev = -1
+            rect = window_rect(self.hwnd)
+        return LayerState(ok, self.hwnd, z, dev, rect, note)
+
+    def _say(self, message: str) -> None:
+        if self._log:
+            self._log("layer", message)

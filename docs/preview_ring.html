@@ -1,0 +1,415 @@
+﻿<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<title>转换圆环 · 交互原型预览</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  html, body { height: 100%; overflow: hidden; font-family: "Microsoft YaHei", "Segoe UI", sans-serif; }
+  body { background: #dfe9f3; }
+
+  /* 模拟 Win11 桌面 */
+  #desk {
+    position: absolute; inset: 0 0 44px 0;
+    background: radial-gradient(120% 100% at 20% 0%, #cfe3f5 0%, #e9f1f8 55%, #f2ede2 100%);
+  }
+  #taskbar {
+    position: absolute; left: 0; right: 0; bottom: 0; height: 44px;
+    background: rgba(46,36,21,.93); color: #fbf2dc;
+    display: flex; align-items: center; padding: 0 16px; font-size: 12px;
+  }
+  #taskbar .clock { margin-left: auto; color: #d9c090; }
+  #taskbar .traybot { width: 26px; height: 26px; border-radius: 6px; background: #8a6f42; margin-right: 10px; }
+
+  /* 桌面文件图标 */
+  .ficon {
+    position: absolute; width: 88px; text-align: center; cursor: grab;
+    user-select: none; transition: transform .12s;
+  }
+  .ficon:active { cursor: grabbing; }
+  .ficon:hover { transform: translateY(-2px); }
+  .ficon svg { filter: drop-shadow(0 2px 3px rgba(0,0,0,.22)); }
+  .ficon .fname {
+    margin-top: 4px; font-size: 12px; color: #2c2c2a; word-break: break-all; line-height: 1.3;
+    text-shadow: 0 1px 2px rgba(255,255,255,.9); display: inline-block; padding: 1px 5px; border-radius: 4px;
+  }
+  .ficon:hover .fname { background: #d8e6f5; }
+  .ficon.fresh svg { animation: pop .35s ease; }
+  @keyframes pop { 0% { transform: scale(.4); } 70% { transform: scale(1.12); } 100% { transform: scale(1); } }
+
+  /* 机器人 */
+  #botWrap { position: absolute; right: 140px; bottom: 66px; width: 170px; text-align: center; z-index: 10; }
+  #bot { width: 64px; height: 112px; margin: 0 auto; position: relative; transition: transform .15s; }
+  #bot img { width: 64px; height: 112px; image-rendering: pixelated; position: absolute; inset: 0; display: none; }
+  #bot img.on { display: block; }
+  #botWrap.droptarget #bot { transform: scale(1.1); }
+  #botWrap.droptarget::before {
+    content: ""; position: absolute; inset: -16px -34px; border-radius: 16px;
+    border: 2px dashed #1d9e75; background: rgba(29,158,117,.07);
+  }
+  #botShadow { width: 56px; height: 8px; margin: -4px auto 0; border-radius: 50%; background: rgba(46,36,21,.18); }
+  #carried {
+    position: absolute; top: -34px; left: 50%; transform: translateX(-50%);
+    display: none; align-items: center; gap: 6px;
+    background: #fffdf8; border: 1.5px solid #8a6f42; border-radius: 10px;
+    padding: 4px 10px; font-size: 12px; color: #2e2415; white-space: nowrap;
+    box-shadow: 0 3px 8px rgba(0,0,0,.15);
+  }
+  #carried .mini { width: 22px; height: 22px; flex: none; }
+  #carried .mini svg { width: 22px; height: 25px; }
+  #carried.on { display: flex; animation: pop .3s ease; }
+  #prog {
+    width: 110px; height: 7px; margin: 10px auto 0; border-radius: 4px;
+    background: #ffffffbb; overflow: hidden; display: none; border: 1px solid #8a6f42;
+  }
+  #prog.on { display: block; }
+  #prog i { display: block; height: 100%; width: 0%; background: #1d9e75; transition: width .2s linear; }
+
+  /* 圆环（深色底，贴近 Filee 实际样式） */
+  #ringLayer { position: absolute; inset: 0; display: none; z-index: 30; }
+  #ringLayer.on { display: block; }
+  #ring { position: absolute; animation: ringIn .18s ease-out; filter: drop-shadow(0 6px 18px rgba(20,16,8,.35)); }
+  @keyframes ringIn { from { transform: scale(.78); opacity: 0; } to { transform: scale(1); opacity: 1; } }
+  .seg { cursor: pointer; transition: transform .12s; }
+  .seg path { stroke: #3c3489; stroke-width: 2; }
+  .seg:hover path { stroke: #fbf2dc; }
+  .seg text { pointer-events: none; font-size: 13px; font-weight: 500; fill: #fff; }
+  .seg-mini text { font-size: 12px; }
+  #ringCenter { pointer-events: none; }
+
+  /* 托盘气泡 */
+  #toast {
+    position: absolute; right: 16px; bottom: 54px; max-width: 330px;
+    background: #2e2415; color: #fbf2dc; border-radius: 12px;
+    padding: 12px 16px; font-size: 13px; line-height: 1.6;
+    display: none; z-index: 50; box-shadow: 0 6px 20px rgba(0,0,0,.3);
+  }
+  #toast.on { display: block; animation: rise .25s ease; }
+  @keyframes rise { from { transform: translateY(8px); opacity: 0; } to { transform: none; opacity: 1; } }
+  #toast b { color: #d9c090; font-weight: 500; }
+  #toast.err { background: #712b13; }
+
+  /* 左侧说明卡 */
+  #legend {
+    position: absolute; left: 18px; top: 18px; width: 258px;
+    background: rgba(255,253,248,.95); border: 1px solid #d3d1c7; border-radius: 12px;
+    padding: 12px 14px; font-size: 12px; color: #5f5e5a; line-height: 1.7;
+    box-shadow: 0 4px 14px rgba(0,0,0,.08);
+  }
+  #legend b { color: #2c2c2a; font-weight: 500; }
+  #legend .row { margin-top: 6px; padding-top: 6px; border-top: 1px dashed #d3d1c7; }
+  .k { display: inline-block; padding: 0 6px; border-radius: 6px; color: #fff; font-size: 11px; margin-right: 4px; }
+  .t-image { background: #1d9e75; } .t-doc { background: #185fa5; }
+  .t-pdf { background: #d85a30; }  .t-video { background: #534ab7; }
+  .t-audio { background: #d4537e; } .t-model { background: #ba7517; }
+  .t-arch { background: #5f5e5a; }  .t-new { background: #3b6d11; }
+</style>
+</head>
+<body>
+<div id="desk">
+  <div id="legend">
+    <b>转换圆环 · 交互原型</b><br>
+    把文件拖到小机器人身上：识别类别 → 弹圆环（不含源格式）→ 点扇区 → 抱起转换 → 放下气泡。
+    <div class="row">
+      <span class="k t-image">图</span>jpg png heic webp…　<span class="k t-doc">文</span>docx txt md…<br>
+      <span class="k t-pdf">P</span>pdf　<span class="k t-video">视</span>mp4 mkv…　<span class="k t-audio">音</span>mp3 flac…<br>
+      <span class="k t-model">3D</span>stl step…　<span class="k t-arch">压</span>zip 7z rar…
+    </div>
+    <div class="row">拖 <b>旅拍.heic</b> 看排除效果；拖 <b>扫描件.pdf</b> 看合并/拆分/压缩子环；也可从资源管理器拖真实文件进来；双击文件 = 免拖演示；Esc 关圆环。</div>
+  </div>
+
+  <div id="botWrap">
+    <div id="carried"><span class="mini"></span><span id="carriedName"></span></div>
+    <div id="bot"></div>
+    <div id="botShadow"></div>
+    <div id="prog"><i></i></div>
+  </div>
+
+  <div id="ringLayer"></div>
+  <div id="toast"></div>
+</div>
+<div id="taskbar">
+  <div class="traybot"></div><span>小机器人已驻留 · 右键有菜单（原型未实现）</span>
+  <span class="clock" id="clock"></span>
+</div>
+
+<script>
+/* ---------- 素材：项目真实精灵帧 ---------- */
+const SPRITES = ["idle_0","idle_1","idle_2","peek_0","carry_0","carry_1","put_0","bump_0"];
+const BOT = document.getElementById("bot");
+SPRITES.forEach(n => {
+  const img = new Image();
+  img.src = "../assets/sprites/" + n + ".png";
+  img.dataset.frame = n;
+  BOT.appendChild(img);
+});
+
+/* 状态机：与真实 Animator 同构 */
+const STATES = {
+  idle:  { frames: ["idle_0","idle_1","idle_2"], ms: 260, loop: true  },
+  peek:  { frames: ["peek_0"],  ms: 400, loop: false },
+  carry: { frames: ["carry_0","carry_1"], ms: 180, loop: true },
+  put:   { frames: ["put_0"],   ms: 550, loop: false },
+  bump:  { frames: ["bump_0"],  ms: 750, loop: false },
+};
+let curState = "idle", curFrame = 0, animTimer = null;
+function setState(name) { if (curState === name) return; curState = name; curFrame = 0; playFrame(); }
+function playFrame() {
+  clearTimeout(animTimer);
+  const st = STATES[curState];
+  BOT.querySelectorAll("img").forEach(i => i.classList.remove("on"));
+  const el = BOT.querySelector('[data-frame="' + st.frames[curFrame] + '"]');
+  if (el) el.classList.add("on");
+  curFrame = (curFrame + 1) % st.frames.length;
+  animTimer = setTimeout(() => { if (!st.loop) curState = "idle"; playFrame(); }, st.ms);
+}
+playFrame();
+
+/* ---------- 扇区表（与 docs/转换圆环设计.md 一致） ---------- */
+const CATS = {
+  image:  { label: "图片",   exts: ["jpg","jpeg","png","webp","heic","gif","bmp","tiff","avif","psd"],
+            targets: ["jpg","png","webp","gif","ico","pdf"], color: "#1d9e75" },
+  doc:    { label: "文档",   exts: ["docx","doc","odt","rtf","txt","md","html"],
+            targets: ["pdf","docx","md","txt","html"], color: "#185fa5" },
+  pdf:    { label: "PDF",    exts: ["pdf"],
+            targets: ["docx","png","txt","jpg","PDF-OPS"], color: "#d85a30" },
+  video:  { label: "视频",   exts: ["mp4","mkv","mov","avi","webm"],
+            targets: ["mp4","gif","mp3","webm"], color: "#534ab7" },
+  audio:  { label: "音频",   exts: ["mp3","wav","flac","m4a","aac"],
+            targets: ["mp3","wav","flac","m4a"], color: "#d4537e" },
+  model3d:{ label: "3D 模型",exts: ["stl","step","stp","obj","3mf","glb","gltf"],
+            targets: ["stl","3mf","obj","step"], color: "#ba7517" },
+  archive:{ label: "压缩包", exts: ["zip","7z","rar","iso","tar","gz"],
+            targets: ["zip","7z"], color: "#5f5e5a" },
+};
+const OPS = ["合并 PDF","拆分 PDF","压缩 PDF"];
+function extOf(name) { const m = /\.([a-z0-9]+)$/i.exec(name); return m ? m[1].toLowerCase() : ""; }
+function catOf(name) {
+  const e = extOf(name);
+  for (const k in CATS) if (CATS[k].exts.includes(e)) return { key: k, ext: e, cat: CATS[k] };
+  return null;
+}
+
+/* ---------- 文件图标（仿 Windows 真实图标，SVG 内嵌） ---------- */
+function fileSVG(kind) {
+  const S = '<svg width="46" height="52" viewBox="0 0 46 52">';
+  const page = (fill, stroke) => '<path d="M6 2h24l10 10v38H6z" fill="' + fill + '" stroke="' + stroke + '" stroke-width="1"/><path d="M30 2v10h10" fill="none" stroke="' + stroke + '" stroke-width="1"/>';
+  const badge = (color, txt) => '<rect x="8" y="30" width="30" height="14" rx="3" fill="' + color + '"/><text x="23" y="38" text-anchor="middle" font-size="9" font-weight="500" fill="#fff">' + txt + '</text>';
+  const kinds = {
+    image:  S + page("#bfe3d6","#4e9d81") + '<rect x="10" y="14" width="20" height="14" rx="2" fill="#eaf6f0"/><circle cx="15" cy="19" r="2.4" fill="#e8b64c"/><path d="M11 27l6-6 5 5 3-3 5 5z" fill="#1d9e75"/>' + '</svg>',
+    doc:    S + page("#d8e6f7","#4a7fb5") + '<rect x="10" y="14" width="20" height="3" rx="1.5" fill="#185fa5"/><rect x="10" y="20" width="20" height="3" rx="1.5" fill="#185fa5"/><rect x="10" y="26" width="14" height="3" rx="1.5" fill="#185fa5"/>' + '</svg>',
+    pdf:    S + page("#f6d9cf","#c25533") + badge("#d85a30","PDF") + '</svg>',
+    video:  S + page("#d9d5f2","#5a51ad") + '<rect x="9" y="12" width="28" height="22" rx="3" fill="#534ab7"/><path d="M21 18l8 5-8 5z" fill="#fff"/>' + '</svg>',
+    audio:  S + page("#f4d3e0","#b25478") + '<path d="M26 12v12a4 4 0 1 1-3-3.9V14l-7 2v10a4 4 0 1 1-3-3.9V13z" fill="#d4537e"/>' + '</svg>',
+    model3d:S + page("#f3dfc0","#a06a1e") + '<path d="M23 10l10 6v11l-10 6-10-6V16z" fill="none" stroke="#ba7517" stroke-width="1.6"/><path d="M23 10v11m0 0l10 6m-10-6l-10 6" fill="none" stroke="#ba7517" stroke-width="1.2"/>' + '</svg>',
+    archive:S + page("#d8d6cf","#5f5e5a") + '<rect x="19" y="8" width="8" height="26" rx="1" fill="#8f8e86"/><rect x="19" y="8" width="8" height="4" fill="#444441"/><rect x="19" y="14" width="8" height="4" fill="#444441"/><rect x="19" y="20" width="8" height="4" fill="#444441"/><rect x="19" y="26" width="8" height="4" fill="#444441"/>' + '</svg>',
+    new:    S + page("#d7e8c4","#3b6d11") + '<path d="M14 27l6-7 4 4 3-3 5 6z" fill="#3b6d11"/><circle cx="16" cy="17" r="2.4" fill="#e8b64c"/>' + '</svg>',
+  };
+  return kinds[kind] || kinds.new;
+}
+
+/* ---------- 圆环 ---------- */
+const layer = document.getElementById("ringLayer");
+function segPath(cx, cy, r1, r2, a0, a1) {
+  const p = (r, a) => [cx + r * Math.cos(a), cy + r * Math.sin(a)];
+  const [x0, y0] = p(r2, a0), [x1, y1] = p(r2, a1), [x2, y2] = p(r1, a1), [x3, y3] = p(r1, a0);
+  const large = (a1 - a0) > Math.PI ? 1 : 0;
+  return `M${x0} ${y0} A${r2} ${r2} 0 ${large} 1 ${x1} ${y1} L${x2} ${y2} A${r1} ${r1} 0 ${large} 0 ${x3} ${y3} Z`;
+}
+function showRing(x, y, name) {
+  const info = catOf(name);
+  closeRing();
+  if (!info) { toast(`「${extOf(name) || name}」不在扇区表里，不知道怎么转`, true); setState("bump"); return; }
+  const { cat, ext } = info;
+  layer.classList.add("on");
+
+  const R2 = 130, R1 = 82, CX = 150, CY = 150;
+  const targets = cat.targets.filter(t => t !== ext);
+  const n = targets.length, step = Math.PI * 2 / n, start = -Math.PI / 2;
+  let segs = "";
+  targets.forEach((t, i) => {
+    const a0 = start + i * step + 0.025, a1 = start + (i + 1) * step - 0.025;
+    const mid = (a0 + a1) / 2;
+    const isOps = t === "PDF-OPS";
+    const fill = isOps ? "#993c1d" : cat.color;
+    const label = isOps ? "PDF 工具" : t.toUpperCase();
+    const lx = CX + (R1 + R2) / 2 * Math.cos(mid), ly = CY + (R1 + R2) / 2 * Math.sin(mid);
+    segs += `<g class="seg" data-t="${t}"
+      onmouseover="this.setAttribute('transform','translate(${6*Math.cos(mid)},${6*Math.sin(mid)})')"
+      onmouseout="this.setAttribute('transform','')">
+      <path d="${segPath(CX, CY, R1, R2, a0, a1)}" fill="${fill}" opacity="0.95"/>
+      <text x="${lx}" y="${ly}" text-anchor="middle" dominant-baseline="central">${label}</text>
+    </g>`;
+  });
+  layer.innerHTML = `
+    <div id="ring" style="left:${clamp(x-150, 10, innerWidth-320)}px; top:${clamp(y-150, 10, innerHeight-320)}px">
+      <svg width="300" height="300" viewBox="0 0 300 300">
+        <circle cx="150" cy="150" r="131" fill="rgba(60,52,137,.85)"/>
+        ${segs}
+        <g id="ringCenter">
+          <circle cx="150" cy="150" r="74" fill="#fffdf8" stroke="#3c3489" stroke-width="1.5"/>
+          <text x="150" y="126" text-anchor="middle" font-size="12" fill="#888780">${cat.label} · 松手到此格式</text>
+          <text x="150" y="150" text-anchor="middle" font-size="14" font-weight="500" fill="#2c2c2a">${shortName(name)}</text>
+          <text x="150" y="170" text-anchor="middle" font-size="12" fill="#993c1d">源格式 ${ext.toUpperCase()} 已排除</text>
+        </g>
+      </svg>
+    </div>`;
+  layer.querySelectorAll(".seg").forEach(g => {
+    g.addEventListener("click", ev => {
+      ev.stopPropagation();
+      const t = g.dataset.t;
+      if (t === "PDF-OPS") return showSubRing(name, info);
+      startConvert(name, info, t);
+    });
+  });
+}
+function showSubRing(name, info) {
+  const R1 = 56, R2 = 104, CX = 150, CY = 150, n = 3, step = Math.PI * 2 / n, start = -Math.PI / 2;
+  let segs = "";
+  OPS.forEach((t, i) => {
+    const a0 = start + i * step + 0.03, a1 = start + (i + 1) * step - 0.03;
+    const mid = (a0 + a1) / 2;
+    const lx = CX + (R1 + R2) / 2 * Math.cos(mid), ly = CY + (R1 + R2) / 2 * Math.sin(mid);
+    segs += `<g class="seg seg-mini" data-t="${t}"
+      onmouseover="this.setAttribute('transform','translate(${5*Math.cos(mid)},${5*Math.sin(mid)})')"
+      onmouseout="this.setAttribute('transform','')">
+      <path d="${segPath(CX, CY, R1, R2, a0, a1)}" fill="#993c1d" opacity="0.95"/>
+      <text x="${lx}" y="${ly}" text-anchor="middle" dominant-baseline="central">${t.replace(" PDF","")}</text>
+    </g>`;
+  });
+  const ring = document.getElementById("ring");
+  ring.innerHTML = `<svg width="300" height="300" viewBox="0 0 300 300">
+    <circle cx="150" cy="150" r="112" fill="rgba(60,52,137,.85)"/>${segs}
+    <g id="ringCenter">
+      <circle cx="150" cy="150" r="50" fill="#fffdf8" stroke="#3c3489" stroke-width="1.5"/>
+      <text x="150" y="143" text-anchor="middle" font-size="13" font-weight="500" fill="#2c2c2a">${shortName(name)}</text>
+      <text x="150" y="161" text-anchor="middle" font-size="11" fill="#888780">选一个 PDF 工具</text>
+    </g></svg>`;
+  ring.querySelectorAll(".seg").forEach(g => {
+    g.addEventListener("click", ev => { ev.stopPropagation(); startConvert(name, info, g.dataset.t, true); });
+  });
+}
+function closeRing() { layer.classList.remove("on"); layer.innerHTML = ""; }
+layer.addEventListener("mousedown", () => closeRing());
+addEventListener("keydown", e => { if (e.key === "Escape") closeRing(); });
+
+/* ---------- 转换演出 ---------- */
+const carried = document.getElementById("carried");
+const prog = document.getElementById("prog"), progBar = prog.querySelector("i");
+const DUR = { image: 1300, doc: 2100, pdf: 1800, video: 2900, audio: 2200, model3d: 1600, archive: 1100 };
+function startConvert(name, info, target, isOp) {
+  closeRing();
+  setState("carry");
+  carried.classList.add("on");
+  carried.querySelector(".mini").innerHTML = fileSVG(isOp ? "pdf" : svgKindOf(target));
+  document.getElementById("carriedName").textContent = isOp ? target : "→ " + target.toUpperCase();
+  prog.classList.add("on");
+  const dur = DUR[info.key] || 1500;
+  const t0 = performance.now();
+  (function tick() {
+    const pct = Math.min(100, (performance.now() - t0) / dur * 100);
+    progBar.style.width = pct + "%";
+    if (pct < 100) return requestAnimationFrame(tick);
+    finish(name, info, target, isOp);
+  })();
+}
+function svgKindOf(t) {
+  if (["jpg","jpeg","png","webp","gif","ico","bmp","tiff","avif","psd","heic"].includes(t)) return "image";
+  if (["docx","doc","odt","rtf","txt","md","html"].includes(t)) return "doc";
+  if (t === "pdf") return "pdf";
+  if (["mp4","mkv","mov","avi","webm"].includes(t)) return "video";
+  if (["mp3","wav","flac","m4a","aac"].includes(t)) return "audio";
+  if (["stl","step","stp","obj","3mf","glb","gltf"].includes(t)) return "model3d";
+  if (["zip","7z","rar","iso","tar","gz"].includes(t)) return "archive";
+  return "new";
+}
+function finish(name, info, target, isOp) {
+  setState("put");
+  carried.classList.remove("on");
+  prog.classList.remove("on"); progBar.style.width = "0%";
+  const base = name.replace(/\.[^.]+$/, "");
+  const outName = isOp ? base + "_" + target.replace(/ PDF/, "").toLowerCase() + ".pdf"
+                       : base + "." + target;
+  spawnFile(outName, true);
+  toast(`<b>${shortName(name)}</b> 已转成 <b>${outName}</b>，放在原文件旁`);
+  setTimeout(() => setState("idle"), 550);
+}
+
+/* ---------- 桌面文件 ---------- */
+const DEMO = [
+  { n: "旅拍.heic",    x: 24,  y: 16  },
+  { n: "论文初稿.docx", x: 124, y: 16  },
+  { n: "扫描件.pdf",   x: 224, y: 16  },
+  { n: "录屏.mkv",    x: 324, y: 16  },
+  { n: "手办.stl",    x: 424, y: 16  },
+  { n: "素材包.zip",   x: 24,  y: 140 },
+  { n: "伴奏.flac",   x: 124, y: 140 },
+  { n: "贴图.webp",   x: 224, y: 140 },
+];
+function shortName(n) { return n.length > 22 ? n.slice(0, 20) + "…" : n; }
+function clamp(v, a, b) { return Math.max(a, Math.min(b, v)); }
+function spawnFile(name, fresh) {
+  const kind = svgKindOf(name);
+  const el = document.createElement("div");
+  el.className = "ficon" + (fresh ? " fresh" : "");
+  el.innerHTML = fileSVG(kind) + '<div class="fname">' + shortName(name) + '</div>';
+  if (fresh) {
+    const taken = [...document.querySelectorAll(".ficon")].map(f => f.style.left + "|" + f.style.top);
+    const spots = [[24,264],[124,264],[224,264],[324,264],[424,264],[24,388],[124,388],[224,388],[324,388],[424,388],[24,500],[124,500]];
+    const spot = spots.find(s => !taken.includes(s[0] + "px|" + s[1] + "px")) || [innerWidth - 130, innerHeight - 230];
+    el.style.left = spot[0] + "px"; el.style.top = spot[1] + "px";
+  } else {
+    const f = DEMO.find(d => d.n === name);
+    el.style.left = f.x + "px"; el.style.top = f.y + "px";
+  }
+  el.draggable = true;
+  el.addEventListener("dragstart", e => { dragName = name; e.dataTransfer.setData("text/plain", name); });
+  el.addEventListener("dblclick", () => simulateDrop(name));
+  document.getElementById("desk").appendChild(el);
+}
+DEMO.forEach(f => spawnFile(f.n, false));
+
+/* ---------- 拖拽：模拟图标 + 真实文件双支持 ---------- */
+const botWrap = document.getElementById("botWrap");
+let dragName = null;
+function botRect() { return botWrap.getBoundingClientRect(); }
+function simulateDrop(name) { showRing(botRect().left + 85, botRect().top - 20, name); }
+
+addEventListener("dragover", e => {
+  const hit = e.clientX > botRect().left - 20 && e.clientX < botRect().right + 20 &&
+              e.clientY > botRect().top - 20 && e.clientY < botRect().bottom + 30;
+  botWrap.classList.toggle("droptarget", hit);
+  if (hit) e.preventDefault();
+});
+addEventListener("drop", e => {
+  e.preventDefault();
+  botWrap.classList.remove("droptarget");
+  const files = e.dataTransfer && [...e.dataTransfer.files];
+  if (files && files.length) {
+    if (files.length > 1) toast(`一次能转多个，演示里先转第一个：${shortName(files[0].name)}`);
+    showRing(e.clientX, e.clientY, files[0].name);
+    return;
+  }
+  if (dragName) { showRing(e.clientX, e.clientY, dragName); dragName = null; }
+});
+addEventListener("dragend", () => { botWrap.classList.remove("droptarget"); dragName = null; });
+
+/* ---------- 气泡 + 时钟 ---------- */
+let toastTimer = null;
+function toast(html, err) {
+  const t = document.getElementById("toast");
+  t.className = err ? "on err" : "on";
+  t.innerHTML = html;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => t.classList.remove("on"), 3800);
+}
+setInterval(() => {
+  const d = new Date();
+  document.getElementById("clock").textContent =
+    (d.getMonth()+1) + "月" + d.getDate() + "日 " +
+    String(d.getHours()).padStart(2,"0") + ":" + String(d.getMinutes()).padStart(2,"0");
+}, 1000);
+toast("拖一个文件到<b>小机器人</b>身上试试");
+</script>
+</body>
+</html>
