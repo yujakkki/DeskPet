@@ -32,6 +32,8 @@ Thumbs.db
 deploy/
 .impeccable/
 .trae/
+_local_backup/
+GitHub清理操作指南.md
 
 # ── agent 内部文档：本地保留，不进公开仓库 ──
 AGENTS.md
