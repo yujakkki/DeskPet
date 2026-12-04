@@ -11,6 +11,13 @@ logs/
 vendor/
 _research/
 
+# ── 生图配置含密钥，只在本地 ──
+tools/imgbox/config.json
+
+# ── 反馈收件与凭据：只在本地 ──
+.env
+feedback/
+
 # ── 原始安装包 ──
 *.zip
 
@@ -19,3 +26,29 @@ _research/
 .idea/
 .DS_Store
 Thumbs.db
+
+# ── 截图 / 本地部署产物 / 工具目录 ──
+.screenshots/
+deploy/
+.impeccable/
+.trae/
+
+# ── agent 内部文档：本地保留，不进公开仓库 ──
+AGENTS.md
+MAP.md
+.workbuddy/
+.agents/
+openspec/
+status_board.html
+功能看板.html
+
+# ── 素材原图中间稿：只公开运行所需资产 ──
+assets/candidates/
+assets/sprite_src/
+assets/source/
+assets/审核/
+assets/overlay/
+assets/sea/cand-*.png
+
+# ── 用户运行配置：含邮箱与桌面路径，且每次运行都会改写 ──
+config/settings.json

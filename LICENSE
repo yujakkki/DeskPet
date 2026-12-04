@@ -1,0 +1,42 @@
+MIT License
+
+Copyright (c) 2026 DeskPet Authors
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+--------------------------------------------------------------------------------
+美术资产授权（Art Asset License）
+
+本仓库 / 发布包中的美术资产「保留所有权利」（All Rights Reserved），包括但不限于：
+
+  assets/sprites/    机器人像素帧
+  assets/skins/      宠物皮肤（cat / cowboy / saucer 等）
+  assets/moon/       月球主题基底图与素材（宇航员、车、石头、舱等）
+  assets/sea/        海岛主题海面与沙滩纹理
+  assets/fonts/      内嵌字体文件（其授权见同目录 OFL 许可文本）
+  assets/themes/     主题参数
+
+以上资产 **不属于** 上方 MIT 许可的覆盖范围：未经作者书面许可，
+禁止复制、再分发、二次创作、商用或打包进其他作品。
+
+例外：assets/fonts/ 内的 Fusion Pixel 字体遵循其自带的 SIL Open Font License
+（见 assets/fonts/*-OFL.txt），按该许可条款使用。
+
+本软件发行版（便携包 / Release 附件）中的资产随本声明一同分发，
+仅供配合本软件个人使用。

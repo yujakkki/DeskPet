@@ -2,48 +2,53 @@
 
 一个像素风小机器人住在桌面上。你叫它一声，它走到图标脚下、**抱起的瞬间文件就真的搬进文件夹、桌面图标消失**，机器人手上随即出现这个文件的真实图标、把它端到屏幕中央的分类文件夹前放下。**快捷方式不动**。文件搬完之后它不停，继续把桌面上剩下的快捷方式、文件夹、回收站**一个个抱到边上排成整齐的列**——不是刷新一下就挪过去，是逐个走过去搬的。
 
-## 启动
+> **授权**：本仓库**代码**以 [MIT](LICENSE) 许可开源；**美术资产**（`assets/` 下的像素角色、皮肤、场景素材）**保留所有权利**，禁止复制、再分发、二次创作与商用。字体文件遵循其自带的 OFL 许可。详见 [LICENSE](LICENSE)。
 
-双击 `start.bat`。托盘出现一个小机器人图标，机器人自己也**直接站在桌面上**（默认主屏右下角），没事会自己眨眼、微微活动。调试用 `start-debug.bat`（有控制台，会显示错误）。
+## 下载与启动
 
-重装环境用 `setup.bat`（用系统 Python 3.13 建 `.venv`）。
+**普通用户**：到 [Releases](../../releases) 下载 `DeskPet-x.y.z-portable.zip`，**解压到任意目录，双击 `start.bat` 直接运行**——包里自带 Python 运行时，不用装任何东西。想让它开机自启，把 `start.bat` 的快捷方式放进 `shell:startup` 即可。
+
+**开发者**：
+
+```
+git clone <本仓库>
+cd DeskPet
+setup.bat      装 Python 3.10+ 并勾选 Add to PATH，此脚本建 .venv 装依赖
+start.bat      启动
+```
+
+托盘出现一个小机器人图标，机器人自己也**直接站在桌面上**（默认主屏右下角），没事会自己眨眼、微微活动。调试用 `start-debug.bat`（有控制台，会显示错误）。
 
 ## 目录
 
 ```
-桌宠\
+DeskPet\
 ├─ start.bat / start-debug.bat / setup.bat   入口
-├─ run.py            启动托盘 + 机器人与热键
+├─ run.py            启动托盘 + 机器人
 ├─ cli.py            命令行：plan / organize / layout / undo / status
 ├─ petbot\           源码
 │  ├─ desktop\       读桌面图标坐标、分类规则、排列、建文件夹
 │  ├─ fsops\         移动/日志/撤销（事务性）
 │  ├─ convert\       拖文件转格式：扇区表、filee-cli 桥、圆环窗口
-│  ├─ ui\            机器人窗口、像素精灵、演出编排、托盘、热键
+│  ├─ ui\            机器人窗口、像素精灵、演出编排、托盘、设置窗口
+│  ├─ scene\         桌面壁纸层：月球 / 海岛场景（地形、浪、活物）
+│  ├─ overlay\       场的唯一定义：图标 → 离岸距离码值
 │  └─ core\          编排器与数据模型
-├─ config\settings.json   分类规则、速度、阈值、转换扇区表
+├─ config\settings.default.json   脱敏默认配置（首次启动复制为 settings.json）
+├─ assets\           美术资产（保留所有权利，见 LICENSE）
 ├─ tools\            探测/自测/预览/截图/迁移脚本（分组见 tools\README.md）
-├─ docs\             设计文档与交互原型（preview_ring.html）
-├─ logs\  state\     运行日志与撤销记录
-├─ vendor\           第三方，别读也别改
-│  ├─ Filee\         转换引擎（filee-cli.exe 被「拖文件转格式」调用）
-│  ├─ Filee-source\  与本应用无关：Filee 的 .NET 源码仓库，放着而已
-│  └─ Filee-2.5.0-win-Portable.zip   便携版原始安装包
-├─ _research\        别人的参考仓库（deskland）
-├─ preview\          截图与 GIF 产物（已 gitignore）
-├─ MAP.md            分区地图，agent 先读这个
-└─ AGENTS.md         约束与命令，每次会话必读
+├─ docs\             设计文档与阶段结论
+├─ logs\  state\     运行日志与撤销记录（不进仓库）
+└─ vendor\           第三方（转换引擎 filee-cli，需自行放置，不进仓库）
 ```
 
-**每个目录是什么、agent 该不该读，见 `MAP.md`。**
-
-`.venv\` 是随项目一起搬过来的现成环境，`start.bat` 直接就能用。搬家后 `.venv\Scripts\pip.exe` 这类 exe 启动器里烤死的旧路径会失效，装包请用 `python -m pip`。
+**文件转换**依赖 `vendor\Filee\` 里的 `filee-cli.exe`（第三方转换引擎，体积大、授权独立，不随仓库分发）：到 Filee 的发布页下载便携版，解压为 `vendor\Filee\` 即可。没有它，其余功能全部照常，仅「拖文件转格式」不可用。
 
 ## 怎么使唤它
 
-托盘菜单「整理桌面…」，或按 `Ctrl+Alt+D`。机器人一次处理一件：**走到图标旁 → 抱起（这一刻文件真移动、桌面图标消失，手上出现该文件真实图标）→ 端到屏幕中央的文件夹前 → 放下**。文件夹不是预先建好的——某类文件的第一件被搬时，机器人才走到中央当场创建它。机器人和手上图标都在独立图层，斜线走也不会吸附桌面网格，节奏偏快，速度可在配置里调。
+托盘菜单「整理桌面…」或右键机器人菜单开整。机器人一次处理一件：**走到图标旁 → 抱起（这一刻文件真移动、桌面图标消失，手上出现该文件真实图标）→ 端到屏幕中央的文件夹前 → 放下**。文件夹不是预先建好的——某类文件的第一件被搬时，机器人才走到中央当场创建它。机器人和手上图标都在独立图层，斜线走也不会吸附桌面网格，节奏偏快，速度可在配置里调。
 
-`Ctrl+Alt+S` 收工（停在安全点，不会有半截文件）；`Ctrl+Alt+Z` 撤销最近一批；托盘右键也能做这三件事。
+整理随时可停（托盘或右键菜单「停止整理」，停在安全点，不会有半截文件）、可撤销最近一批（「撤销上一批」）。
 
 **一次召唤做完整件事**，不需要另外点「对齐」，分两个阶段不间断：
 
@@ -75,7 +80,7 @@
 
 ## 配置
 
-全部在 `config/settings.json`，改完重启生效：`threshold` 提醒阈值、`dry_run` 干跑、`bot.speed_px_per_sec` 走路速度（默认 900，调小更慢）、`bot.frame_ms` 走路帧时长、`bot.idle_frame_ms` 待机帧时长（默认 260，调大更慢）、`bot.scale` 机器人体型（默认 2 = 原生 64×112，4 = 两倍）、`bot.home` 上次拖到的位置（程序自动写，不用手改）、`rules` 扩展名分类表、`never_move` 不动清单。
+全部在 `config/settings.json`，改完重启生效（设置窗口里的改动即时生效）：`peek_period` 整理提醒周期（`off`/`daily`/`weekly`）、`dry_run` 干跑、`bot.speed_px_per_sec` 走路速度（默认 900，调小更慢）、`bot.frame_ms` 走路帧时长、`bot.idle_frame_ms` 待机帧时长（默认 260，调大更慢）、`bot.scale` 机器人体型百分比（**100 = 原尺寸**，可选 50 / 100 / 120 / 150）、`bot.skin` 宠物外形（`assets/skins/` 下的目录名：`cat` / `cowboy` / `saucer`）、`bot.home` 常驻位置（程序自动写，设置窗口也能一键取当前落脚点）、`convert.output_dir` 转换结果保存目录（空 = 与源文件同目录）、`convert.after_finish` 转换完成后动作（`open` 打开输出目录 / `none`）、`rules` 扩展名分类表、`never_move` 不动清单。全局热键已移除，`ctrl+alt+d` 等不再生效。
 
 机器人美术放在 `assets/sprites/`，11 张 64×112 透明 PNG（本体 64×88、脚线第 88 行）+ 托盘图标 `tray.png`。奶油四色像素造型，改图用 `tools/build_cream_sprites.py` 从 `assets/sprite_src/gameboy_cream_1024.png` 重新生成全部帧。
 
@@ -106,6 +111,34 @@ run.py --walk-demo          只走路表演，不移动文件
 run.py --smoke              托盘启动 2.5 秒后退出
 ```
 
+## 桌面壁纸场景
+
+设置窗口 →「桌面壁纸」可切换**月球**与**海岛**两套主题，作为活的桌面壁纸铺在图标底下（不抢图标、不抢鼠标）。月球上有宇航员漫步、环形山会随桌面图标的位置生成与变形、散落石头和基地舱被新坑埋掉时会粒子化搬家；海岛有岸浪、海鸥和小艇，图标离岸越远海越深。全屏看视频 / 玩游戏时场景自动暂停，退出自动恢复。
+
+## 反馈 bug
+
+**右键机器人 →「反馈 bug」**，弹出一个像素风对话框：写一句「发生了什么 / 怎么复现」，点「发送到邮箱」。正文会自动带上环境信息（版本、系统、屏幕、体型、海景日志尾巴，**不含文件名**），直接发到 `config/settings.json` 的 `feedback.email`。
+
+- 「复制信息」把描述 + 环境信息整段放进剪贴板，「去 GitHub」打开 issue 页（`feedback.repo` 填了 `用户名/仓库名` 才出现）。
+- 发信凭据在项目根 `.env`（已 gitignore）：`FEEDBACK_IMAP_USER` / `FEEDBACK_IMAP_PASS` 复用，走 `smtp.qq.com:465`。分发出去的版本没有 `.env`，点发送会退回复制 + 打开邮件客户端。
+- GitHub 侧 `.github/ISSUE_TEMPLATE/bug.yml` 强制填「发生了什么 / 怎么复现 / 环境信息」三栏，闪烁、裂缝这类问题还会要求截图。
+
+维护者收信：项目根建 `.env`（已 gitignore）写 `FEEDBACK_IMAP_USER` / `FEEDBACK_IMAP_PASS`（QQ 邮箱设置里开 IMAP 拿的授权码，不是登录密码），然后
+
+```
+.venv\Scripts\python.exe tools\fetch_feedback.py          # 只抓新的
+.venv\Scripts\python.exe tools\fetch_feedback.py --days 30   # 补抓最近 30 天
+.venv\Scripts\python.exe tools\fetch_feedback.py --list      # 只列邮件
+```
+
+新邮件落成 `feedback/inbox/*.md`（附件在 `files/`），直接交给 agent 分析；已读位置记在 `feedback/.state.json`，重复跑不会重复落盘。
+
+## 更新推送
+
+启动 15 秒后查一次 GitHub Releases 的最新 tag，之后每 `update.check_hours`（默认 24）小时一次；发现比当前版本新，机器人冒一句「有新版本 vX.Y.Z」，托盘和右键菜单里出现「下载新版本 …」，点开浏览器到发布页。
+
+只发一个 `GET /releases/latest`，UA 里只有版本号，不带机器或用户标识；仓库没配（`update.repo` 与 `feedback.repo` 都空）时**完全不联网**。不想联网就在 `config/settings.json` 里设 `"update": {"enabled": false}`，菜单留着「检查更新」手动点。
+
 ## 已知限制
 
 - 图标坐标靠读 Explorer 的 `SysListView32`。壁纸软件把桌面视图挪到 `WorkerW` 下有兜底枚举；真读不到时降级成剧场模式（照常搬文件，机器人走固定点）。
@@ -115,4 +148,4 @@ run.py --smoke              托盘启动 2.5 秒后退出
 - 网格相位从现存图标里**出现次数最多的余数**反推，不用客户端原点推——双屏下客户端原点是 −1920，直接推会整体偏半格。一个随手拖歪的图标也不会把整张网格带偏。
 - 机器人窗口不抢焦点（显式 `WS_EX_NOACTIVATE`），但为了能右键单击出菜单、右键拖动换位，**不再鼠标穿透**：机器人那块约 64×140 像素的矩形会吃掉鼠标事件；整理进行中只禁拖动、不禁菜单。
 - 混合刷新率双屏下动画用固定 16ms tick，不受显示器刷新率影响。
-- 未打包 exe，源码直跑；杀软若提示，本项目只做 `MoveFile` 和读取桌面图标坐标。
+- 便携版内嵌官方 Python 运行时 + 依赖，源码直跑、不打包 exe；杀软若提示，本项目只做 `MoveFile`、读取桌面图标坐标，联网仅用于「反馈邮件」和「检查更新」（都可关）。
