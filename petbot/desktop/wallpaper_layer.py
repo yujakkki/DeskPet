@@ -36,6 +36,7 @@ Qt 仍然负责机器人窗口和所有 UI；这一层只认 Pillow 图。
 from __future__ import annotations
 
 import ctypes
+import threading
 from ctypes import wintypes
 from dataclasses import dataclass
 
@@ -46,8 +47,8 @@ from .win32defs import (
     kernel32, user32,
 )
 from .window_host import (
-    DesktopHostUnavailable, children_in_z_order, class_name, find_desktop_layers,
-    screen_to_client, window_rect,
+    DesktopHostUnavailable, children_in_z_order, class_name, ensure_wallpaper_host,
+    find_child, find_desktop_layers, screen_to_client, window_rect, WORKERW_CLASS,
 )
 
 # ---- 新增的 Win32 声明（只这个模块用，别散出去） ----
@@ -144,6 +145,14 @@ _instances: dict[int, "WallpaperLayer"] = {}
 _proc_ref: list = []
 
 
+def current_layer() -> "WallpaperLayer | None":
+    """返回当前活着的那块海景画布；海景没开时返回 None。"""
+    for layer in list(_instances.values()):
+        if layer.alive:
+            return layer
+    return None
+
+
 def _wnd_proc(hwnd, msg, wparam, lparam):
     layer = _instances.get(hwnd)
     if msg == WM_PAINT:
@@ -203,7 +212,12 @@ class WallpaperLayer:
         self._size = (0, 0)
         self._img: Image.Image | None = None
         self._screen_dc = 0
+        self._lock = threading.Lock()
+        """场景线程写 DIB、主线程读小块（`snapshot`），必须互斥。"""
         self._error = ""
+        self.generation = 0
+        """每 create() 一次 +1。调用方据此判断「窗口换过、DIB 是空的」，
+        需要整帧重推，不能只推差异条带。"""
 
     # ---------- 生命周期 ----------
     def create(self) -> bool:
@@ -217,6 +231,16 @@ class WallpaperLayer:
             self._error = str(exc)
             self._say(self._error)
             return False
+
+        # Raised Desktop（Win11 24H2+）：Progman 没有 GDI 后备表面，壁纸由
+        # Progman 下的 WorkerW 承载。这个 WorkerW 不存在时，Progman 会自己把
+        # 壁纸画在身上，把我们整块盖死 —— 挂载成功、层级正确、屏幕零像素。
+        # 所以先让 Explorer 把它生成出来（0x052C），再建窗插到 DefView 正下方。
+        if layers.raised:
+            worker = ensure_wallpaper_host(layers, self._log)
+            self._say(f"raised desktop，WorkerW=0x{worker:X}")
+            # 快照是 0x052C 之前取的（wallpaper 还是 0），重新取一次好让日志说真话
+            layers = find_desktop_layers()
 
         left, top, right, bottom = self.screen_rect
         w, h = right - left, bottom - top
@@ -235,13 +259,15 @@ class WallpaperLayer:
         self.hwnd = hwnd
         _instances[hwnd] = self
 
-        user32.SetWindowPos(hwnd, layers.defview, x, y, w, h,
+        user32.SetWindowPos(hwnd, layers.insert_after, x, y, w, h,
                             SWP_NOACTIVATE | SWP_SHOWWINDOW)
         # 255 = 完全不透明。分层标志本身就是上屏的前提，透明度只是副产品。
         user32.SetLayeredWindowAttributes(hwnd, 0, 255, LWA_ALPHA)
         self._init_surface(w, h)
+        self.generation += 1
         self._say(f"create hwnd=0x{hwnd:X} 屏幕矩形={self.screen_rect} "
-                  f"本地=({x},{y},{x + w},{y + h}) z 已插到 defview 之后")
+                  f"本地=({x},{y},{x + w},{y + h}) raised={int(layers.raised)} "
+                  f"wallpaper=0x{layers.wallpaper:X} z 已插到 defview 之后")
         return True
 
     def close(self) -> None:
@@ -301,7 +327,9 @@ class WallpaperLayer:
         if not self._bits:
             return
         raw = img.convert("RGBA").tobytes("raw", "BGRA")
-        ctypes.memmove(self._bits, raw, w * h * 4)
+        with self._lock:
+            if self._bits:
+                ctypes.memmove(self._bits, raw, w * h * 4)
         if repaint:
             self.repaint()
 
@@ -336,17 +364,46 @@ class WallpaperLayer:
         raw = img.convert("RGBA").tobytes("raw", "BGRA")
         stride = w * 4
         base = self._bits.value if isinstance(self._bits, ctypes.c_void_p) else self._bits
-        src = 0
-        row_bytes = bw * 4
-        for y in range(t, b):
-            dst = base + y * stride + l * 4
-            ctypes.memmove(dst, raw[src:src + row_bytes], row_bytes)
-            src += row_bytes
+        with self._lock:
+            if not self._bits:
+                return
+            src = 0
+            row_bytes = bw * 4
+            for y in range(t, b):
+                dst = base + y * stride + l * 4
+                ctypes.memmove(dst, raw[src:src + row_bytes], row_bytes)
+                src += row_bytes
 
         if repaint and self.alive:
             rc = wintypes.RECT(l, t, r, b)
             user32.InvalidateRect(self.hwnd, ctypes.byref(rc), False)
             user32.UpdateWindow(self.hwnd)
+
+    def snapshot(self, rect: tuple[int, int, int, int]) -> bytes | None:
+        """按屏幕矩形取一块当前画布像素（BGRA，自上而下）。
+
+        给搬运补丁用：地形在变形时补丁必须跟着变，不能再拿一张死图。
+        必须在锁里拷贝，否则会读到场景线程写到一半的行。
+        """
+        with self._lock:
+            w, h = self._size
+            if not self._bits or not w or not h:
+                return None
+            left, top = self.screen_rect[0], self.screen_rect[1]
+            l, t = rect[0] - left, rect[1] - top
+            r, b = rect[2] - left, rect[3] - top
+            if l < 0 or t < 0 or r > w or b > h:
+                return None
+            bw, bh = r - l, b - t
+            if bw <= 0 or bh <= 0:
+                return None
+            stride = w * 4
+            base = self._bits.value if isinstance(self._bits, ctypes.c_void_p) else self._bits
+            out = bytearray(bw * bh * 4)
+            for y in range(bh):
+                start = (t + y) * stride + l * 4
+                out[y * bw * 4:(y + 1) * bw * 4] = ctypes.string_at(base + start, bw * 4)
+            return bytes(out)
 
     def set_regions(self, patches, repaint: bool = True) -> None:
         """一次写多块，最后只触发一次重绘。
@@ -410,6 +467,16 @@ class WallpaperLayer:
         if mine < dev:
             return False, f"跑到图标层上面了（z={mine} < defview z={dev}）"
 
+        # Raised Desktop 的成败就在这一条：必须在 WorkerW（系统壁纸层）之上、
+        # DefView（图标层）之下。插到 WorkerW 后面会被壁纸整块盖死。
+        if layers.raised:
+            worker = find_child(parent, WORKERW_CLASS)
+            if not worker:
+                return False, "Raised Desktop 缺少承载壁纸的 WorkerW（画面会被 Progman 盖住）"
+            wz = kids.index(worker) if worker in kids else -1
+            if wz >= 0 and mine > wz:
+                return False, f"被系统壁纸层盖住了（z={mine} > workerw z={wz}）"
+
         rect = window_rect(self.hwnd)
         want = self.screen_rect
         if any(abs(a - b) > 1 for a, b in zip(rect, want)):
@@ -428,10 +495,15 @@ class WallpaperLayer:
             layers = find_desktop_layers()
         except DesktopHostUnavailable:
             return False
+        # WorkerW 可能比我们晚生成（Explorer 重启后、换壁纸后都有可能），
+        # 它一出现就会插到 DefView 下面把我们挤下去 —— 先补它，再抢回位置。
+        if layers.raised:
+            ensure_wallpaper_host(layers, self._log)
+            layers = find_desktop_layers()
         left, top, right, bottom = self.screen_rect
         x, y = screen_to_client(layers.host, left, top)
         ok = bool(user32.SetWindowPos(
-            self.hwnd, layers.defview, x, y, right - left, bottom - top,
+            self.hwnd, layers.insert_after, x, y, right - left, bottom - top,
             SWP_NOACTIVATE | SWP_SHOWWINDOW,
         ))
         if ok:

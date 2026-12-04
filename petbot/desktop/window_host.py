@@ -1,18 +1,30 @@
 """把自建窗口挂进 Explorer 的桌面窗口树，位于图标层正下方。
 
-本机实测的层级（2026-11-27，Win11 24H2+）::
+两种桌面结构，靠**结构**判断，不靠版本号（2026-11-28 实测）：
 
-    Progman                    rect=(-1920,0,1920,1080)  覆盖整个虚拟桌面
-      ├─[0] SHELLDLL_DefView   ex 含 WS_EX_LAYERED      ← 图标层（DefView→SysListView32）
-      └─[1] WorkerW            ex 无 layered            ← 系统壁纸层
+Raised Desktop（Win11 24H2+，本机 build 26200）::
 
-所以唯一正确的位置是：**Progman 的子窗口，Z 序紧贴 DefView 下方**，
-即 ``SetWindowPos(hwnd, defview, ...)``。这样图标和图标文字仍然由 Explorer
-画在我们上面，而我们的画面盖住系统壁纸。
+    Progman                    ex 含 WS_EX_NOREDIRECTIONBITMAP（无 GDI 后备表面）
+      ├─[0] SHELLDLL_DefView   WS_EX_LAYERED，图标层（→ SysListView32）
+      ├─[1] <我们的层>          WS_CHILD | WS_EX_LAYERED
+      └─[2] WorkerW            ← 系统壁纸层，**可能不存在**
+
+Classic Desktop（Win10 / 23H2 及更早，或壁纸软件接管）::
+
+    Progman
+      ├─[0] SHELLDLL_DefView
+      └─[1] <我们的层>
+
+**Raised Desktop 的胜负手是那个 WorkerW**：它不存在时，Progman 自己的合成层
+直接把壁纸画在自己身上，我们插在 DefView 下面的子窗口"挂载成功但一个像素都不出"。
+解法是给 Progman 发 0x052C 让 Explorer 建出这个 WorkerW，然后把我们插回
+DefView 正下方（WorkerW 之上）。2026-11-28 实测：0x052C(wparam=0,lparam=0)
+在本机会立刻长出 `Progman → WorkerW`；插错位置（在 WorkerW 之下）会被壁纸盖死。
 
 三件事必须做对，否则要么全黑、要么跑到图标上面：
 
-1. ``SetParent`` 到 Progman 后把样式改成 ``WS_CHILD``，坐标才是父客户区的。
+1. ``CreateWindowExW`` 时**直接带 parent + WS_CHILD + WS_EX_LAYERED**。先建顶层再
+   ``SetParent`` 不上屏；不带 LAYERED 也不上屏。
 2. ``Progman`` 的原点在 (-1920, 0)，**屏幕矩形必须先 ScreenToClient**。
 3. 挂载后不要再用 Qt 的 move()/setGeometry()，几何全部走 SetWindowPos。
 
@@ -21,6 +33,7 @@
 from __future__ import annotations
 
 import ctypes
+import time
 from ctypes import wintypes
 from dataclasses import dataclass
 
@@ -38,6 +51,16 @@ LWA_ALPHA = 0x02
 DEFVIEW_CLASS = "SHELLDLL_DefView"
 LISTVIEW_CLASS = "SysListView32"
 WORKERW_CLASS = "WorkerW"
+
+WS_EX_NOREDIRECTIONBITMAP = 0x00200000
+"""Progman 在 24H2+ 带这个标志 —— 它没有 GDI 后备表面，挂在它下面的窗口
+只能用分层/DComp 上屏。它也是判定 Raised Desktop 的第一个条件。"""
+
+WM_SPAWN_WORKER = 0x052C
+"""给 Progman 发这个消息，Explorer 会在 DefView 下方建出承载壁纸的 WorkerW。
+24H2+ 上它不再"分离出顶层 WorkerW"，而是建 Progman 的子窗口。"""
+
+SMTO_NORMAL = 0x0000
 
 
 def process_image_name(pid: int) -> str:
@@ -99,17 +122,77 @@ class DesktopLayers:
     defview: int       # 图标层，插入点 = 它的正下方
     listview: int      # 图标本体，读矩形用
     wallpaper: int     # 系统壁纸层（Progman 下的 WorkerW），可能为 0
+    raised: bool = False   # Raised Desktop：Progman 无重定向表面 + DefView 直挂 Progman
 
     @property
     def valid(self) -> bool:
         return bool(self.progman and self.defview and user32.IsWindow(self.defview))
 
+    @property
+    def insert_after(self) -> int:
+        """唯一的正确插入点：DefView（图标层）正下方。
+
+        注意**不是** WorkerW —— 插到 WorkerW 之后会被系统壁纸整块盖死
+        （2026-11-28 实测：画面 0 像素可见）。
+        """
+        return self.defview
+
     def describe(self) -> str:
         return (
             f"progman=0x{self.progman:X} host=0x{self.host:X}({class_name(self.host)}) "
             f"defview=0x{self.defview:X} listview=0x{self.listview:X} "
-            f"wallpaper=0x{self.wallpaper:X} rect={window_rect(self.progman)}"
+            f"wallpaper=0x{self.wallpaper:X} raised={int(self.raised)} "
+            f"rect={window_rect(self.progman)}"
         )
+
+
+def detect_raised(progman: int, defview: int) -> bool:
+    """按结构判定 Raised Desktop，不看版本号。
+
+    两个条件同时成立：Progman 带 WS_EX_NOREDIRECTIONBITMAP（没有 GDI 后备表面），
+    且 DefView 是 Progman 的直接子窗口（图标没被搬到顶层 WorkerW 里）。
+    """
+    if not progman or not defview:
+        return False
+    ex = int(user32.GetWindowLongPtrW(progman, GWL_EXSTYLE))
+    return bool(ex & WS_EX_NOREDIRECTIONBITMAP) and user32.GetParent(defview) == progman
+
+
+def ensure_wallpaper_host(layers: DesktopLayers, logger=None, timeout: float = 1.6) -> int:
+    """Raised Desktop 必须有 Progman 下的 WorkerW 承载系统壁纸，没有就让 Explorer 建。
+
+    为什么非它不可：没有 WorkerW 时，Progman 的合成层直接把壁纸画在自己身上，
+    我们插在 DefView 下面的任何子窗口都不出像素（2026-11-28 实测，空转了两小时）。
+    Classic Desktop 不需要这一步，原样返回。
+
+    返回 WorkerW 句柄；建不出来返回 0（调用方继续挂，但画面大概率不可见）。
+    """
+    if not layers.raised:
+        return layers.wallpaper
+    if layers.wallpaper and user32.IsWindow(layers.wallpaper):
+        return layers.wallpaper
+
+    def say(msg: str) -> None:
+        if logger:
+            logger("host", msg)
+
+    # (0,0) 是本机 build 26200 上实测有效的一组；(0xD,1) 是旧瓶装新酒的写法，兜底。
+    for wparam, lparam in ((0, 0), (0x0D, 1)):
+        res = ctypes.c_ssize_t(0)
+        ok = user32.SendMessageTimeoutW(
+            layers.progman, WM_SPAWN_WORKER, wparam, lparam, SMTO_NORMAL, 2000,
+            ctypes.byref(res),
+        )
+        say(f"0x052C(wparam=0x{wparam:X},lparam=0x{lparam:X}) → 返回={ok}")
+        deadline = time.monotonic() + timeout / 2
+        while time.monotonic() < deadline:
+            worker = find_child(layers.progman, WORKERW_CLASS)
+            if worker:
+                say(f"WorkerW 已生成 0x{worker:X}")
+                return worker
+            time.sleep(0.05)
+    say("WorkerW 仍未出现 —— 桌面可能停在非 Raised 状态，画面会被 Progman 自己的合成层盖住")
+    return 0
 
 
 def find_desktop_layers() -> DesktopLayers:
@@ -151,7 +234,8 @@ def find_desktop_layers() -> DesktopLayers:
     if not listview:
         listview = user32.FindWindowExW(defview, None, LISTVIEW_CLASS, None)
     wallpaper = find_child(host, WORKERW_CLASS)
-    return DesktopLayers(progman, host, defview, listview or 0, wallpaper)
+    return DesktopLayers(progman, host, defview, listview or 0, wallpaper,
+                         detect_raised(progman, defview))
 
 
 def screen_to_client(hwnd: int, x: int, y: int) -> tuple[int, int]:
@@ -215,6 +299,11 @@ class DesktopWindowHost:
         self.hwnd = hwnd
         self._target_screen = (left, top, right, bottom)
 
+        # Raised Desktop：没有承载壁纸的 WorkerW 时，Progman 会自己把壁纸画在
+        # 身上并盖死我们 —— 先让它生成，再挂。
+        if layers.raised:
+            ensure_wallpaper_host(layers, self._log)
+
         if not self.attached:
             self._orig_parent = user32.GetParent(hwnd)
             self._orig_style = int(user32.GetWindowLongPtrW(hwnd, GWL_STYLE))
@@ -241,8 +330,8 @@ class DesktopWindowHost:
 
         # 3) 屏幕坐标 → 父客户区坐标（Progman 原点在 -1920，绝不能直接传负值）
         x, y = screen_to_client(layers.host, left, top)
-        insert_after = layers.defview if user32.GetParent(layers.defview) == layers.host else 0
-        if not insert_after:
+        insert_after = layers.insert_after
+        if not insert_after or user32.GetParent(insert_after) != layers.host:
             insert_after = HWND_TOP
 
         ok = bool(user32.SetWindowPos(
@@ -292,6 +381,16 @@ class DesktopWindowHost:
         if mine < dev:
             return False, f"跑到图标层上面了（z={mine} < defview z={dev}）"
 
+        # Raised Desktop：还必须在系统壁纸层（WorkerW）之上，否则被壁纸盖死
+        if layers.raised:
+            worker = find_child(layers.host, WORKERW_CLASS)
+            if not worker:
+                return False, "Raised Desktop 缺少承载壁纸的 WorkerW"
+            if worker in kids and mine > kids.index(worker):
+                return False, (
+                    f"被系统壁纸层盖住了（z={mine} > workerw z={kids.index(worker)}）"
+                )
+
         # 位置校验：屏幕矩形必须和请求的一致（允许 1px 舍入）
         rect = window_rect(self.hwnd)
         want = self._target_screen
@@ -311,15 +410,18 @@ class DesktopWindowHost:
         if "父窗口变了" in reason or "父窗口丢失" in reason or "不在宿主" in reason:
             return self.attach(self.hwnd, self._target_screen).ok
 
-        # 只是 Z 序 / 位置漂了：原地重设一次，不动父窗口
+        # 只是 Z 序 / 位置漂了（含 WorkerW 后来才生成、把我们挤到壁纸下面）：
+        # 先把 WorkerW 补出来，再原地重设一次，不动父窗口。
         try:
             layers = find_desktop_layers()
         except DesktopHostUnavailable:
             return False
+        if layers.raised:
+            ensure_wallpaper_host(layers, self._log)
         left, top, right, bottom = self._target_screen
         x, y = screen_to_client(layers.host, left, top)
         return bool(user32.SetWindowPos(
-            self.hwnd, layers.defview, x, y, right - left, bottom - top,
+            self.hwnd, layers.insert_after, x, y, right - left, bottom - top,
             SWP_NOACTIVATE | SWP_SHOWWINDOW,
         ))
 

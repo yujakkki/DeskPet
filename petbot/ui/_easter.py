@@ -1,0 +1,2 @@
+"""彩蛋文案：由 docs/说话规则思维导图.xmind 抽取，勿手改（含特殊字符）。"""
+EASTER_EGG = '我是彩蛋、I am an Easter egg、Soy un huevo de Pascua、Je suis un œuf de Pâques、Ich bin ein Osterei、私はイースターエッグです、나는 이스터 에그야、Sono un uovo di Pasqua、Eu sou um ovo de Páscoa、Я пасхальное яйцо：L dp dq Hdvhwhu hjj、.-- --- ... .... .. -.-. .- .. -.. .- -.、01001001 01000001 01001101；5oiR5piv5b2p6JuL、V nz na Rnfgre rtt、jjh uhwvdH qd pd V、⌐·⌐、d28gc2hpIGNhaSBkYW4=。'

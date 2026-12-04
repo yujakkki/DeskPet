@@ -32,7 +32,7 @@ import random
 from dataclasses import dataclass, field as dc_field
 from pathlib import Path
 
-from PIL import Image, ImageChops, ImageEnhance
+from PIL import Image, ImageChops, ImageEnhance, ImageFilter
 
 from ..overlay.field import Field, FieldConfig, build_field
 
@@ -72,8 +72,33 @@ class TerrainConfig:
     foam_color: tuple[int, int, int] = (245, 247, 242)
     """浪花白。不用纯白，纯白在米沙旁边会发灰。"""
 
-    shallow_px: int = 26
-    """浅滩带宽度（从白浪外缘往海里量）。分内外两档，朝大海方向变深。"""
+    shallow_px: int = 64
+    """浅滩带总宽度（从白浪外缘往海里量）。四档阶梯（2026-11-27 用户定稿）：
+    薄荷绿实心 → 隐约实心 → 更深隐约实心 → 外缘碎点淡出。"""
+
+    shallow_solid: float = 0.25
+    """薄荷绿实心档占比。"""
+
+    shallow_faint_solid: float = 0.25
+    """第二档（隐约）占比。"""
+
+    shallow_faint2_solid: float = 0.375
+    """第三档（更深隐约）占比，剩余码数是最外缘碎点淡出带。
+
+    2026-11-27 用户反馈「最外层太长太碎」：碎点带从 16px 收到 8px
+    （第三档相应加宽到 24px），碎点也从逐像素改成大块（见 `_noise_mask_blob`）。
+    中段不用碎点渐隐：小岛的场梯度比名义 2px/码 陡一倍，密度 ramp
+    几个码就跑完，碎点会结成一块块疙瘩、不成圈（2026-11-27 实测）。
+    阶梯实心 + 只在最外缘碎点，才读得出「一圈隐约的滩」。"""
+
+    shallow_cut_thin: int = 2
+    """细尾切除开关（>0 = 开）。
+
+    两个岛的场在水下连线时，浅滩会长成一条几像素宽的长尾巴
+    （2026-11-27 用户截图）。做法：**整条浅滩带**（白浪~外缘碎点）在
+    1/2 分辨率上做 3x3 开运算，被抹掉的部分就是窄于 ~4 逻辑像素的结构，
+    从每一档里减掉。整条带近 20 逻辑像素宽，正常滩面完全不受影响。
+    不用全分辨率的 5x5 Min/MaxFilter：实测单帧多 20ms，30fps 直接撑爆。"""
 
     palette: int = 40
     """海面基础色数。
@@ -106,9 +131,13 @@ class TerrainConfig:
     """浅滩的青色。参考图里近岸的水是**更亮更浅的薄荷绿**，
     不是压暗的青 —— 用压暗会看着像沙丘的投影。"""
 
-    shallow_solid: float = 0.88
-    """浅滩里「实心」占的比例，剩下的用抖动淡出。
-    全抖动会变成一片噪点（像素画里噪声 = 脏）。"""
+    shallow_faint: tuple[int, int, int] = (100, 193, 172)
+    """第二档「隐约」浅滩色 = 浅滩 (136,212,188) 与海面 (63,173,156)
+    的中点。两个基准色来自用户截图逐像素统计（2026-11-27），不新造色。"""
+
+    shallow_faint2: tuple[int, int, int] = (81, 183, 164)
+    """第三档「更深隐约」浅滩色 = 隐约色 (100,193,172) 与海面 (63,173,156)
+    的中点。仍是已量出两色的中点，不新造色（2026-11-27 用户定稿加这一档）。"""
 
     sand_contrast: float = 1.02
     """沙纹理在量化前的对比度倍数。沙本身太平，不拉开它压完色板就只剩一两个色。"""
@@ -202,7 +231,7 @@ def _dither_mask(density: Image.Image, width: int, height: int) -> Image.Image:
     2026-11-27 踩过，症状是海面出现均匀脏点，看着像半调印刷。
 
     Bayer 是**规则**点阵，只适合给色阶之间做过渡（沙/浅滩）。浪花、碎沫这种
-    有机形状必须用 `_noise_mask`，否则会看到一层棋盘格。
+    有机形状必须用 `_noise_mask_blob`，否则会看到一层棋盘格。
     """
     diff = ImageChops.subtract(density, _bayer(width, height), scale=1.0, offset=127)
     return diff.point(lambda v: 255 if v >= 128 else 0)
@@ -214,24 +243,59 @@ def _noise_mask(density: Image.Image, width: int, height: int,
 
     浪花外缘、泡沫沫子用它。用 Bayer 会得到整齐的棋盘格，一眼假。
     """
-    noise = Image.effect_noise((width, height), sigma)
+    noise = _det_noise((width, height), sigma)
     diff = ImageChops.subtract(density, noise, scale=1.0, offset=127)
     return diff.point(lambda v: 255 if v >= 128 else 0)
 
 
-def _ramp_density(fld: Field, lo: int, hi: int, size: tuple[int, int],
+_NOISE_CACHE: dict = {}
+
+
+def _noise_mask_blob(density: Image.Image, width: int, height: int,
+                     sigma: float = 55.0, div: int = 3) -> Image.Image:
+    """同 `_dither_mask`，但噪声先缩小再放大 —— 碎点成「块」而不是单像素。
+
+    逐像素白噪在 4 倍放大后是一粒粒 4px 孤点，看着是脏而不是滩
+    （2026-11-27 用户：「边缘太碎了」）。缩小到 1/3 再 BICUBIC 放大，
+    碎点变成 8-12px 的团，才读得出「沙子在水下透出来」。
+    """
+    noise = _det_noise((max(4, width // div), max(4, height // div)),
+                       sigma).resize((width, height), Image.BICUBIC)
+    diff = ImageChops.subtract(density, noise, scale=1.0, offset=127)
+    return diff.point(lambda v: 255 if v >= 128 else 0)
+
+
+def _det_noise(size: tuple[int, int], sigma: float) -> Image.Image:
+    """确定性噪声：同 (尺寸, σ) 永远同一张图。
+
+    岸线扰动和浅滩碎点必须在重建之间稳定 —— 液态变形（controller 逐帧
+    现算地形）时若每帧重掷噪声，岸线会抖、碎点会闪（2026-11-27）。
+    """
+    key = (size, round(float(sigma), 1))
+    img = _NOISE_CACHE.get(key)
+    if img is None:
+        rnd = random.Random(hash(key) & 0xFFFFFFFF)
+        img = Image.frombytes("L", size, bytes(
+            max(0, min(255, int(128 + rnd.gauss(0, sigma))))
+            for _ in range(size[0] * size[1])))
+        _NOISE_CACHE[key] = img
+    return img
+
+
+def _ramp_density(img: Image.Image, lo: int, hi: int, size: tuple[int, int],
                   top: int) -> Image.Image:
-    """码值 lo→hi 线性衰减的密度图（lo 处最密）。"""
+    """码值 [lo, hi) 带内从 top 线性衰减到 0 的密度图，带外一律为 0。
+
+    带外必须是 0 而不是「lo 以内全满」：多层不同色的碎点带按内→外顺序
+    叠涂，外层若在内侧也是满密度，就会把里面的颜色盖掉（2026-11-27 踩过：
+    隐约色碎点糊满了薄荷绿实心圈）。
+    """
     lut = bytearray(256)
     span = max(1, hi - lo)
     for c in range(256):
-        if c <= lo:
-            lut[c] = top
-        elif c >= hi:
-            lut[c] = 0
-        else:
+        if lo <= c < hi:
             lut[c] = int(round(top * (1.0 - (c - lo) / span)))
-    return fld.img.point(bytes(lut)).resize(size, Image.NEAREST)
+    return img.point(bytes(lut)).resize(size, Image.NEAREST)
 
 
 def _hard_band(fld: Field, lo: int, hi: int, size: tuple[int, int]) -> Image.Image:
@@ -283,11 +347,18 @@ def compose(
     sand: Image.Image | None = None,
     origin: tuple[int, int] = (0, 0),
     size: tuple[int, int] = (1920, 1080),
+    fld: Field | None = None,
+    prep: dict | None = None,
 ) -> Terrain:
     """海面 + 岛屿 → 一张整屏像素图。
 
     `rects` 是屏幕坐标，`origin` 是画布左上角在屏幕上的位置。
     `build_field` 要的是画布局部坐标（它的 docstring 写反了，见阶段A审计记录）。
+
+    `fld` 传入现成的场（液态变形时是插值场，跳过 build_field）。
+    `prep` 传同一个 dict 可复用与图标无关的重活（量化海面 / 沙纹理 / 湿沙），
+    变形期逐帧现算时能把单帧从 ~56ms 压到 ~20ms。缓存值与 dome_shade 无关
+    （侧壁压暗按场逐帧算）；dome_shade 默认 1.0 且被 spec 锁定。
     """
     import time
 
@@ -306,7 +377,8 @@ def compose(
     ox, oy = origin
     local = [(l - ox, t - oy, r - ox, b - oy) for l, t, r, b in rects]
 
-    fld = build_field(local, size, cfg.field)
+    if fld is None:
+        fld = build_field(local, size, cfg.field)
     shore = cfg.field.shore_code
     per_code = cfg.field.span / 255.0          # 1 个码值 = 多少屏幕像素
     wet_codes = max(1, int(round(cfg.wet_px / per_code)))
@@ -315,11 +387,15 @@ def compose(
     mark("field")
 
     # ---- 逻辑画布上的海面 ----
-    if ocean is None:
-        base = Image.new("RGB", (lw, lh), (26, 62, 78))
-    else:
-        base = ocean.resize((lw, lh), Image.LANCZOS)
-    base = _quantize(base, cfg.palette)
+    base = prep.get("base") if prep else None
+    if base is None:
+        if ocean is None:
+            base = Image.new("RGB", (lw, lh), (26, 62, 78))
+        else:
+            base = ocean.resize((lw, lh), Image.LANCZOS)
+        base = _quantize(base, cfg.palette)
+        if prep is not None:
+            prep["base"] = base
     mark("sea")
 
     land = _hard_band(fld, 0, shore - 1, (lw, lh))
@@ -341,7 +417,7 @@ def compose(
     # 噪声必须先缩到很小再 BICUBIC 放大，才是「大块起伏」而不是碎点。
     if cfg.shore_wobble_codes > 0:
         small_w, small_h = max(4, lw // 14), max(4, lh // 14)
-        rough = Image.effect_noise((small_w, small_h), 70).resize(
+        rough = _det_noise((small_w, small_h), 70).resize(
             (lw, lh), Image.BICUBIC)
         top = cfg.shore_wobble_codes
         # 二值位移而不是 0/1/2 三档：三档会把白浪切成「一层层同心环」，
@@ -361,32 +437,76 @@ def compose(
 
     density = land
     if cfg.shallow_px > 0 and cfg.shallow_color:
-        solid_end = max(1, int(shallow_codes * cfg.shallow_solid))
-        dither_end = max(solid_end + 1, shallow_codes)
-        small.paste(Image.new("RGB", (lw, lh), cfg.shallow_color),
-                    mask=_hard_band(fld, foam_end, foam_end + solid_end - 1,
-                                    (lw, lh)))
-        if cfg.dither:
-            dens = _ramp_density(fld, foam_end + solid_end,
-                                 foam_end + dither_end, (lw, lh), top=245)
-            small.paste(Image.new("RGB", (lw, lh), cfg.shallow_color),
-                        mask=_noise_mask(dens, lw, lh))
-        density = _ramp_density(fld, shore, foam_end + dither_end,
-                                (lw, lh), top=245)
+        # 阶梯浅滩四档：实心薄荷绿 → 实心隐约 → 实心更深隐约 → 外缘碎点淡出。
+        # 全部取在扰动后的场（fd）上，和白浪共用同一条起伏岸线，不会错位。
+        seg_mint = max(1, int(round(shallow_codes * cfg.shallow_solid)))
+        seg_f1 = max(1, int(round(shallow_codes * cfg.shallow_faint_solid)))
+        seg_f2 = max(1, int(round(shallow_codes * cfg.shallow_faint2_solid)))
+        seg_diss = max(0, shallow_codes - seg_mint - seg_f1 - seg_f2)
+        s0 = foam_end
+        s1 = s0 + seg_mint
+        s2 = s1 + seg_f1
+        s3 = s2 + seg_f2
+        s4 = s3 + seg_diss
+
+        # 细尾切除：两个岛的场在水下连成窄颈时，浅滩会长成一条几像素宽的
+        # 长尾巴（2026-11-27 用户截图）。整条浅滩带做开运算，被抹掉的部分
+        # 就是窄于 2*半径+1 像素的结构 —— 从每一档里减掉即可，宽滩面不动。
+        thin = None
+        if cfg.shallow_cut_thin > 0:
+            hw, hh = max(4, lw // 2), max(4, lh // 2)
+            half = band_on(shore, s4 - 1).resize((hw, hh), Image.NEAREST)
+            core = half.filter(ImageFilter.MinFilter(3)).filter(
+                ImageFilter.MaxFilter(3))
+            thin = ImageChops.subtract(half, core).filter(
+                ImageFilter.MaxFilter(3)).resize((lw, lh), Image.NEAREST)
+
+        def paste_band(mask: Image.Image, color: tuple[int, int, int]) -> None:
+            if thin is not None:
+                mask = ImageChops.subtract(mask, thin)
+            small.paste(Image.new("RGB", (lw, lh), color), mask=mask)
+
+        paste_band(band_on(s0, s1 - 1), cfg.shallow_color)
+        paste_band(band_on(s1, s2 - 1), cfg.shallow_faint)
+        paste_band(band_on(s2, s3 - 1), cfg.shallow_faint2)
+        if seg_diss > 0:
+            if cfg.dither:
+                paste_band(
+                    _noise_mask_blob(_ramp_density(fd, s3, s4, (lw, lh),
+                                                   top=230), lw, lh),
+                    cfg.shallow_faint2)
+            else:
+                paste_band(band_on(s3, s4 - 1), cfg.shallow_faint2)
+        if thin is not None:
+            foam = ImageChops.subtract(foam, thin)
+        density = _ramp_density(fd, shore, s4, (lw, lh), top=245)
     mark("shallow")
 
     # ---- 沙：纹理缩到逻辑尺度再镜像平铺，然后压色板 ----
-    if sand is not None:
-        tile = sand.resize((max(4, cfg.sand_tile // block),) * 2, Image.LANCZOS)
-        if cfg.sand_contrast != 1.0:
-            tile = ImageEnhance.Contrast(tile).enhance(cfg.sand_contrast)
-        sand_full = _tile_mirror(tile, (lw, lh))
-    else:
-        sand_full = Image.new("RGB", (lw, lh), (226, 205, 168))
-    # 不用 FS 抖动：新版沙纹理本身是「平涂 + 硬点」，抖动只会把它搅成噪点
-    sand_full = _quantize(sand_full, cfg.sand_palette, dither=False)
-    if cfg.sand_dim != 1.0:
-        sand_full = _brightness(sand_full, cfg.sand_dim)
+    # 与图标无关的重活（缩放/镜像/量化），变形期逐帧现算时走 prep 缓存
+    sand_full = prep.get("sand_full") if prep else None
+    if sand_full is None:
+        if sand is not None:
+            tile = sand.resize((max(4, cfg.sand_tile // block),) * 2, Image.LANCZOS)
+            if cfg.sand_contrast != 1.0:
+                tile = ImageEnhance.Contrast(tile).enhance(cfg.sand_contrast)
+            sand_full = _tile_mirror(tile, (lw, lh))
+        else:
+            sand_full = Image.new("RGB", (lw, lh), (226, 205, 168))
+        # 不用 FS 抖动：新版沙纹理本身是「平涂 + 硬点」，抖动只会把它搅成噪点
+        sand_full = _quantize(sand_full, cfg.sand_palette, dither=False)
+        if cfg.sand_dim != 1.0:
+            sand_full = _brightness(sand_full, cfg.sand_dim)
+        if prep is not None:
+            prep["sand_full"] = sand_full
+    # 湿沙基底：从**未压侧壁暗**的沙派生并缓存，侧壁压暗按场逐帧另算，
+    # 避免 prep 缓存进 dome 因子后变形帧重复压暗（2026-11-27）
+    wet_sand = prep.get("wet_sand") if prep else None
+    if wet_sand is None:
+        wet_sand = _quantize(_brightness(sand_full, cfg.wet_shade),
+                             cfg.sand_palette, dither=False)
+        if prep is not None:
+            prep["wet_sand"] = wet_sand
     # 隆起侧壁：按「离水线多少码」压暗。码小=靠岸，压得狠；往里很快回到 1.0。
     if cfg.dome_shade < 1.0:
         ramp_codes = max(1, int(round(cfg.dome_ramp_px / per_code)))
@@ -402,12 +522,11 @@ def compose(
         shade = fld.img.point(bytes(lut)).resize((lw, lh), Image.NEAREST)
         sand_full = ImageChops.multiply(
             sand_full, Image.merge("RGB", (shade, shade, shade)))
+        wet_sand = _brightness(wet_sand, cfg.dome_shade)
     small.paste(sand_full, mask=land)
     mark("sand")
 
-    # ---- 湿沙：同一张沙直接压暗，色板自然落到下一档 ----
-    wet_sand = _quantize(_brightness(sand_full, cfg.wet_shade),
-                         cfg.sand_palette, dither=False)
+    # ---- 湿沙：贴水线那条更暗的沙 ----
     small.paste(wet_sand, mask=wet)
     mark("wet")
 

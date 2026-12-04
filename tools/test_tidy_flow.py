@@ -44,6 +44,9 @@ class FakeBot:
     def show_at(self, x, y):
         pass
 
+    def isVisible(self):
+        return True
+
 
 def main() -> int:
     set_dpi_awareness()

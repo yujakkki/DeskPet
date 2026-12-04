@@ -1,0 +1,64 @@
+name: Bug 反馈
+description: 桌宠 / 海景出问题了，用这个报
+title: "[Bug] "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **先在机器人上右键 →「反馈…」**：它会把环境信息（版本 / 系统 / 屏幕 / 日志尾巴）
+        复制到剪贴板，粘到下面「环境信息」一栏即可，能省掉一半来回追问。
+
+  - type: textarea
+    id: what
+    attributes:
+      label: 发生了什么
+      description: 一句话说清现象，别写「有 bug」。
+      placeholder: 例：整理到一半，机器人停在桌面正中间不动了，托盘还在。
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: 怎么复现
+      description: 越具体越好；能稳定复现的话请写清第几次操作出现。
+      placeholder: |
+        1. 双击 start.bat，等机器人出现在右下角
+        2. 托盘「整理桌面…」，确认弹窗
+        3. 拖一个图标到屏幕中间，海面出现竖直裂缝
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: 你期望的结果
+      placeholder: 例：图标拖走之后海面重排，不该留裂缝。
+
+  - type: textarea
+    id: env
+    attributes:
+      label: 环境信息
+      description: 右键机器人 →「反馈…」，剪贴板里已经有了，直接 Ctrl+V。
+      render: text
+    validations:
+      required: true
+
+  - type: textarea
+    id: shots
+    attributes:
+      label: 截图 / 录屏
+      description: 直接把图片拖进来。闪烁、裂缝、瞬移这类问题没截图基本查不了。
+    validations:
+      required: false
+
+  - type: checkboxes
+    id: confirm
+    attributes:
+      label: 自查
+      options:
+        - label: 我已确认用的是最新版（重新下载或 git pull 过）
+          required: true
+        - label: 变动的文件里没有我不想公开的内容（环境信息刻意不含文件名）
+          required: true

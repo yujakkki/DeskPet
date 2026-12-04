@@ -12,8 +12,9 @@ from ctypes import wintypes
 from dataclasses import dataclass
 
 from .win32defs import (
-    LPARAM, LVIF_TEXT, LVIR_BOUNDS, LVM_GETITEMCOUNT, LVM_GETITEMRECT,
-    LVM_GETITEMSPACING, LVM_GETITEMTEXTW, LVM_SETITEMPOSITION,
+    LPARAM, LVIF_TEXT, LVIR_BOUNDS, LVIR_ICON, LVM_GETITEMCOUNT, LVM_GETITEMRECT,
+    LVM_GETITEMSPACING, LVM_GETITEMTEXTW, LVM_GETITEMPOSITION,
+    LVM_SETITEMPOSITION,
     MEM_COMMIT, MEM_RESERVE, PAGE_READWRITE,
     PROCESS_VM_OPERATION, PROCESS_VM_READ, PROCESS_VM_WRITE, RECT, SMTO_ABORTIFHUNG,
     RDW_ALLCHILDREN, RDW_ERASE, RDW_INVALIDATE, RDW_UPDATENOW,
@@ -103,6 +104,7 @@ class DesktopIcons:
         self._local_text = ctypes.create_unicode_buffer(self.TEXT_CHARS)
         self._closed = False
         self._grid_origin: tuple[int, int] | None = None
+        self._view_shift_cache: tuple[int, int] | None = None
 
     def close(self) -> None:
         if self._closed:
@@ -159,10 +161,15 @@ class DesktopIcons:
         user32.ClientToScreen(self.hwnd, ctypes.byref(pt))
         return pt.x, pt.y
 
-    def rect(self, index: int) -> tuple[int, int, int, int]:
-        """Icon bounding box in *screen* coordinates (handles negative left-screen X)."""
+    def rect(self, index: int, lvir: int = LVIR_BOUNDS) -> tuple[int, int, int, int]:
+        """Icon rectangle in *screen* coordinates.
+
+        lvir=LVIR_BOUNDS 是整个格子（图标 + 文字标签，标签换行会变高）；
+        lvir=LVIR_ICON 只含图标图形，大小恒定 —— 月球主题的坑必须用它，
+        否则文件名一换行，坑就跟着变大变小。
+        """
         rc = RECT()
-        rc.left = LVIR_BOUNDS  # input flag, overwritten by LVM_GETITEMRECT
+        rc.left = lvir  # input flag, overwritten by LVM_GETITEMRECT
         if not kernel32.WriteProcessMemory(
             self.hproc, self.remote, ctypes.byref(rc), ctypes.sizeof(rc), None
         ):
@@ -234,18 +241,48 @@ class DesktopIcons:
     def set_position(self, index: int, screen_x: int, screen_y: int) -> bool:
         """Move a desktop icon to a screen point (real Explorer icon movement).
 
-        LVM_SETITEMPOSITION takes packed client coords in lParam, so no remote
-        memory is needed. Coordinates are converted from physical screen space.
+        LVM_SETITEMPOSITION takes packed *view* coordinates in lParam, which are
+        shifted from screen pixels by the ListView's client origin and scroll
+        offset - see view_shift().
         """
-        pt = POINT(int(screen_x), int(screen_y))
-        if not user32.ScreenToClient(self.hwnd, ctypes.byref(pt)):
-            return False
-        packed = ((pt.y & 0xFFFF) << 16) | (pt.x & 0xFFFF)
+        ox, oy = self.view_shift()
+        vx, vy = int(screen_x) + ox, int(screen_y) + oy
+        packed = ((vy & 0xFFFF) << 16) | (vx & 0xFFFF)
         ok = user32.SendMessageTimeoutW(
             self.hwnd, LVM_SETITEMPOSITION, index, packed,
             SMTO_ABORTIFHUNG, 800, ctypes.byref(ctypes.c_ssize_t(0)),
         )
         return bool(ok)
+
+    def item_position(self, index: int) -> tuple[int, int]:
+        """图标在 ListView 里的视图坐标（LVM_GETITEMPOSITION）。"""
+        pt = POINT(0, 0)
+        if not kernel32.WriteProcessMemory(
+            self.hproc, self.remote, ctypes.byref(pt), ctypes.sizeof(pt), None
+        ):
+            raise DesktopUnavailable("写入远程 POINT 失败")
+        self._send(LVM_GETITEMPOSITION, index, self.remote)
+        if not kernel32.ReadProcessMemory(
+            self.hproc, self.remote, ctypes.byref(pt), ctypes.sizeof(pt), None
+        ):
+            raise DesktopUnavailable("读取远程 POINT 失败")
+        return pt.x, pt.y
+
+    def view_shift(self) -> tuple[int, int]:
+        """视图坐标 - 屏幕坐标。
+
+        LVM_SETITEMPOSITION 收的是视图坐标，而桌面 ListView 的客户区原点并不
+        落在屏幕原点（实测差 (+1934, -3)，含滚动偏移）。只把屏幕坐标丢给
+        ScreenToClient 会让每个图标偏几个像素，再被吸附一次就串到邻格。
+        """
+        if self._view_shift_cache is None:
+            try:
+                vx, vy = self.item_position(0)
+                left, top, _right, _bottom = self.rect(0)
+                self._view_shift_cache = (vx - left, vy - top)
+            except DesktopUnavailable:
+                self._view_shift_cache = (0, 0)
+        return self._view_shift_cache
 
     def freeze_paint(self) -> None:
         """Stop Explorer from repainting while a batch of positions is applied.
@@ -265,12 +302,15 @@ class DesktopIcons:
             RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN | RDW_UPDATENOW,
         )
 
-    def items(self) -> list[IconItem]:
+
+    def items(self, icon_only: bool = False) -> list[IconItem]:
+        """icon_only=True 返回 LVIR_ICON（只含图形，不含文字标签）。"""
         result = []
+        lvir = LVIR_ICON if icon_only else LVIR_BOUNDS
         for i in range(self.count):
             try:
                 name = self.name(i)
-                left, top, right, bottom = self.rect(i)
+                left, top, right, bottom = self.rect(i, lvir)
             except DesktopUnavailable:
                 break
             result.append(IconItem(i, name, left, top, right, bottom))

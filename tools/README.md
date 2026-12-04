@@ -1,6 +1,6 @@
 # tools/ 索引
 
-42 个脚本按用途分组。**路径不要改**：`docs/阶段A–D` 和 `.workbuddy/` 里有 20+ 处写死了
+43 个脚本按用途分组。**路径不要改**：`docs/阶段A–D` 和 `.workbuddy/` 里有 20+ 处写死了
 `tools/xxx.py`，挪动会打断历史记录里的命令。
 
 ## 日常入口
@@ -8,6 +8,7 @@
 | 脚本 | 作用 |
 |---|---|
 | `run_scene.py` | 海景**常驻**挂到桌面上跑（不是跑几秒就撤的验证脚本） |
+| `status_board.py` | 扫描源码生成 `功能看板.html`：三个主功能（整理 / 海景 / 转格式）及其分支的进度、接入、预览 |
 
 ## 预览出图（离线看效果，不碰真实桌面）
 
@@ -18,6 +19,7 @@
 | `preview_creatures.py` | 滩岛 + 沿岸浪 + 海鸥 + 帆船一起铺上桌面 |
 | `preview_sea.py` | 一张真实图片铺到壁纸层，看「图标踩在画面上」对不对味 |
 | `preview_gif.py` | 把真实搬运演出渲染成 GIF 供肉眼 review |
+| `preview_moon_dyn.py` | 月球动态层预览：正式地形 + 玉兔号/宇航员/车辙，出 GIF 与关键帧 |
 | `render_ring_preview.py` | 只画格式圆环到 PNG，不用启动桌宠 |
 | `render_candidates.py` | 输出 32×32 像素机器人候选图 |
 | `ai_preview.py` | 按真实屏幕尺寸预览 AI 生成的机器人概念图 |
@@ -61,6 +63,17 @@
 `probe_scene_layer` / `probe_wallpaper` / `probe_wallpaper_app` / `probe_wallpaper_layer` /
 `probe_workerw` / `probe_icons` / `probe_field` / `probe_overlay` / `probe_sandpad` /
 `probe_filee`
+
+## 桌面结构诊断（阶段 E，**可复跑**）
+
+2026-11-28 修「海景整个不可见」时新增。结论见 `docs/阶段E-Raised桌面修复.md`。
+
+| 脚本 | 作用 |
+|---|---|
+| `probe_raised_desktop.py` | 完整窗口树诊断（版本 / Progman / DefView / ListView / 全部顶层 / 全局 WorkerW / Z 序），并做 0x052C 独立测试（记录参数、返回、前后树，自动还原壁纸）。`--no-052c` 只读 |
+| `probe_raised_zorder.py` | 报告 DefView / WorkerW / 我们这三者的 Z 序，可选把它们调成 `--below defview\|workerw`，并取样屏幕像素 |
+| `probe_raised_visible.py` | Win+D 进桌面做 A/B 像素比对，判定我们的层到底有没有上屏（阈值 15%） |
+| `probe_min_render.py` | 最小原生渲染验证：洋红纯色 + GDI，不依赖 Qt/Pillow/壁纸层，自动 Win+D 采样判 PASS/FAIL |
 
 ## 一次性迁移
 

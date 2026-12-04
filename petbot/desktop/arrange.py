@@ -32,6 +32,39 @@ from .win32defs import (
 MAX_PASSES = 2      # one real pass + one verification
 SETTLE = 0.02       # let Explorer apply the batch before re-reading
 
+# 桌面图标分组：系统图标 | 软件快捷方式 | 用户文件夹 | 无法归类。
+# 每组占自己的列，从左往右依次排；无法归类的贴屏幕最右一列。
+SYS_ICON_NAMES = frozenset((
+    "回收站", "recycle bin", "此电脑", "我的电脑", "this pc",
+    "文档", "documents", "网络", "network", "控制面板", "control panel",
+    "用户", "users",
+))
+SHORTCUT_SUFFIXES = frozenset((".lnk", ".url", ".appref-ms"))
+SHORTCUT_LABEL_SUFFIXES = (" - 快捷方式", " - shortcut")
+
+
+def icon_kind(name: str, path: Path | None) -> str:
+    """按来源把桌面图标分成 sys / shortcut / folder / other。
+
+    命名空间项（回收站、此电脑）在文件系统里没有对应路径，一律算 sys。
+    快捷方式先按显示名去掉「 - 快捷方式」再比对系统名，这样桌面上手工建的
+    「此电脑 - 快捷方式」也能排进第一列。
+    """
+    if path is None:
+        return "sys"
+    stem = name.lower()
+    for suffix in SHORTCUT_LABEL_SUFFIXES:
+        if stem.endswith(suffix):
+            stem = stem[: -len(suffix)]
+            break
+    if stem in SYS_ICON_NAMES:
+        return "sys"
+    if path.is_dir():
+        return "folder"
+    if path.suffix.lower() in SHORTCUT_SUFFIXES:
+        return "shortcut"
+    return "other"
+
 
 @dataclass(frozen=True)
 class TidyStep:
@@ -43,6 +76,7 @@ class TidyStep:
     foot: tuple[int, int]        # where the icon stands right now (bot's feet)
     cell: tuple[int, int]        # target grid cell, top-left in screen px
     target_foot: tuple[int, int]
+    size: tuple[int, int] = (76, 77)   # icon box, used to cover the target cell
 
 
 def _hidden(path: Path) -> bool:
@@ -103,16 +137,15 @@ def _inside(cell: tuple[int, int], block, px: int, py: int) -> bool:
     return block[0] <= x < block[2] and block[1] <= y < block[3]
 
 
-def _cells_for(reader, rect, block, px: int, py: int, pinned=frozenset()) -> list[tuple[int, int]]:
+def _columns(reader, rect, block, px: int, py: int,
+             pinned=frozenset()) -> list[list[tuple[int, int]]]:
+    """按列切分可用格子：外层是列（从左到右），内层是该列从上到下的格子。"""
     left, top, right, bottom = rect
-    out = []
+    ys = _grid_ys(reader, top, bottom)
+    out: list[list[tuple[int, int]]] = []
     for x in _grid_xs(reader, left, right):
-        for y in _grid_ys(reader, top, bottom):
-            if (x, y) in pinned:
-                continue
-            if _inside((x, y), block, px, py):
-                continue
-            out.append((x, y))
+        out.append([(x, y) for y in ys
+                    if (x, y) not in pinned and not _inside((x, y), block, px, py)])
     return out
 
 
@@ -151,50 +184,89 @@ def compute_targets(reader, items: list[IconItem], desktop: Path,
         if it is not None:
             targets[it.index] = block_cells[slot]
 
-    # 2) everything else -> tidy columns, per monitor
+    # 2) 其余图标按来源分列：系统 | 快捷方式 | 文件夹 从左往右，
+    #    无法归类的贴屏幕最右一列（多列时向左延展）。
     mapping = _label_map(desktop)
-    loose: list[IconItem] = []
+    buckets: dict[str, list[IconItem]] = {"sys": [], "shortcut": [], "folder": [], "other": []}
     pinned: set[tuple[int, int]] = set()
     for it in items:
         if it.name in cat_labels:
             continue
         path = mapping.get(it.name)
-        if path is None or _hidden(path):
-            # Namespace entries (Recycle Bin, UWP tiles) and hidden/system
-            # items cannot be moved. Reserve their cells, otherwise a column
-            # slot gets assigned on top of them and leaves a visible hole.
+        if path is not None and _hidden(path):
+            # 隐藏/系统属性项不移动，占住格子，否则别的图标会被排上去留下黑洞。
             pinned.add((it.left, it.top))
             continue
-        loose.append(it)
-    if not loose:
+        buckets[icon_kind(it.name, path)].append(it)
+    if not any(buckets.values()):
         return targets
 
-    # Sort by ListView index, never by current coordinates: the coordinates
-    # move as we work, so a position-derived order would keep re-assigning
-    # different targets and the desktop would oscillate forever.
-    loose.sort(key=lambda i: i.index)
+    # 按 ListView 索引排序，绝不按当前坐标：坐标会随整理变化，位置派生的顺序
+    # 会反复给出不同目标，桌面永远在震荡。
+    for bucket in buckets.values():
+        bucket.sort(key=lambda i: i.index)
+
     areas = monitor_work_areas() or [(0, 0, 1920, 1080)]
     primary = max(areas, key=lambda r: (r[2] - r[0]) * (r[3] - r[1]))
     primary_index = areas.index(primary)
 
-    buckets: dict[int, list[IconItem]] = {i: [] for i in range(len(areas))}
-    for it in loose:
-        cx, cy = it.center
-        hit = next((i for i, r in enumerate(areas) if r[0] <= cx < r[2] and r[1] <= cy < r[3]), None)
-        if hit is None:
-            hit = primary_index
-        buckets[hit].append(it)
+    per_monitor: dict[int, dict[str, list[IconItem]]] = {}
+    for kind, icons in buckets.items():
+        for it in icons:
+            cx, cy = it.center
+            hit = next((i for i, r in enumerate(areas) if r[0] <= cx < r[2] and r[1] <= cy < r[3]), None)
+            if hit is None:
+                hit = primary_index
+            per_monitor.setdefault(hit, {}).setdefault(kind, []).append(it)
 
-    for mi, icons in buckets.items():
-        if not icons:
-            continue
+    for mi, kinds in per_monitor.items():
         rect = areas[mi]
-        # The centre block only exists on the primary monitor, so only there
-        # do we need to keep those cells free.
-        cells = _cells_for(reader, rect, block if mi == primary_index else None,
-                           px, py, pinned)
-        for it, cell in zip(icons, cells):
-            targets[it.index] = cell
+        # 中心分类夹块只存在于主屏，只有主屏需要留空。
+        cols = _columns(reader, rect, block if mi == primary_index else None, px, py, pinned)
+        taken: set[tuple[int, int]] = set()
+
+        # 系统 + 快捷方式共用一段连续列：系统排完，快捷方式接着往下填满同一列，
+        # 填满再续下一列；文件夹仍然另起一列。
+        ci = 0
+        lead = (kinds.get("sys") or []) + (kinds.get("shortcut") or [])
+        while lead and ci < len(cols):
+            free = [c for c in cols[ci] if c not in taken]
+            if not free:
+                ci += 1
+                continue
+            take = lead[:len(free)]
+            lead = lead[len(free):]
+            for it, cell in zip(take, free):
+                targets[it.index] = cell
+                taken.add(cell)
+            ci += 1
+
+        folders = kinds.get("folder") or []
+        while folders and ci < len(cols):
+            free = [c for c in cols[ci] if c not in taken]
+            if not free:
+                ci += 1
+                continue
+            take = folders[:len(free)]
+            folders = folders[len(free):]
+            for it, cell in zip(take, free):
+                targets[it.index] = cell
+                taken.add(cell)
+            ci += 1
+
+        # 无法归类：从最右一列往左填，避开前面组已占的格子。
+        others = kinds.get("other") or []
+        ci = len(cols) - 1
+        while others and ci >= 0:
+            free = [c for c in cols[ci] if c not in taken]
+            ci -= 1
+            if not free:
+                continue
+            take = others[:len(free)]
+            others = others[len(free):]
+            for it, cell in zip(take, free):
+                targets[it.index] = cell
+                taken.add(cell)
     return targets
 
 
@@ -335,6 +407,7 @@ def plan_tidy(settings: dict, desktop: Path, reserved=()) -> list[TidyStep]:
             index=it.index, name=it.name, path=path,
             foot=it.foot, cell=cell,
             target_foot=(cell[0] + w // 2, cell[1] + max(h, 52)),
+            size=(w, h),
         ))
 
     # Walk the result top-to-bottom, left-to-right: the columns fill in order

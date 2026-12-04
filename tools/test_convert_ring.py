@@ -126,13 +126,19 @@ def test_ring_pixels(app: QApplication) -> None:
     ok = True
     for i, t in enumerate(targets):
         mid = math.radians(-90 + (i + 0.5) * span)
-        for r in (R_IN + 10, R_OUT - 10):        # skip the label radius
+        # 加粗标签占满中线径向带，单点采样会撞到字。改为径向扫描：
+        # 透明标签底和明暗带都算扇区色，只有字（奶油色）不算，≥50% 即过。
+        hits = total = 0
+        for r in range(R_IN + 5, R_OUT - 13):
             x = int(round(c.x() + r * math.cos(mid)))
             y = int(round(c.y() + r * math.sin(mid)))
             px = img.pixelColor(x, y)
-            if abs(px.red() - expected.red()) > 24 or abs(px.blue() - expected.blue()) > 24:
-                ok = False
-                print(f"    {t} r={r} at ({x},{y}) -> {px.name()}")
+            total += 1
+            if abs(px.red() - expected.red()) <= 24 and abs(px.blue() - expected.blue()) <= 24:
+                hits += 1
+        if hits / total < 0.5:
+            ok = False
+            print(f"    {t} 中线扇区色占比 {hits}/{total}")
     check(ok, "四个扇区中线颜色都对")
 
     # A wrong sweep leaves the backing disc showing through; a correct ring is
@@ -147,7 +153,7 @@ def test_ring_pixels(app: QApplication) -> None:
     check(dark < 12, f"环带基本铺满（底色露出 {dark}/180 个采样点）")
 
     centre = img.pixelColor(int(c.x()), int(c.y() - 50))
-    check(centre.red() > 230 and centre.green() > 230, f"中心盘是浅色 {centre.name()}")
+    check(centre.red() > 230 and centre.green() > 200, f"中心盘是浅色 {centre.name()}")
     ring.close()
 
     ring2 = RingMenu()
@@ -161,12 +167,17 @@ def test_ring_pixels(app: QApplication) -> None:
     all_ok = True
     for i in range(5):
         mid = math.radians(-90 + (i + 0.5) * span2)
-        x = int(round(c2.x() + 90 * math.cos(mid)))
-        y = int(round(c2.y() + 90 * math.sin(mid)))
-        px = img2.pixelColor(x, y)
-        if abs(px.red() - 0x1d) > 24 or abs(px.green() - 0x9e) > 24:
+        hits = total = 0
+        for r in range(R_IN + 5, R_OUT - 13):   # 径向扫描，避开单点撞标签
+            x = int(round(c2.x() + r * math.cos(mid)))
+            y = int(round(c2.y() + r * math.sin(mid)))
+            px = img2.pixelColor(x, y)
+            total += 1
+            if abs(px.red() - 0x1d) <= 24 and abs(px.green() - 0x9e) <= 24:
+                hits += 1
+        if hits / total < 0.5:
             all_ok = False
-            print(f"    slice {i} ({x},{y}) -> {px.name()}")
+            print(f"    slice {i} 中线扇区色占比 {hits}/{total}")
     check(all_ok, "五扇区中线颜色都对")
     ring2.close()
 

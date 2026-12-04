@@ -1,0 +1,7 @@
+{
+  "base": "https://sub-proxy-us.65535.space/v1",
+  "chatBase": "https://api.65536.space/v1",
+  "key": "<图像分组的 sk- 密钥>",
+  "model": "gpt-image-2",
+  "outDir": "preview\\imgbox"
+}

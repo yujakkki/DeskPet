@@ -7,9 +7,115 @@ the Explorer grid.斜线还是直线都不受网格影响。
 """
 from __future__ import annotations
 
-from PySide6.QtCore import QFileInfo
-from PySide6.QtGui import QIcon
-from PySide6.QtWidgets import QFileIconProvider
+from PIL import ImageGrab
+from PySide6.QtCore import QFileInfo, Qt, QTimer
+from PySide6.QtGui import QImage, QIcon, QPainter, QPixmap
+from PySide6.QtWidgets import QFileIconProvider, QWidget
+
+from ..desktop import zorder
+from ..desktop.wallpaper_layer import current_layer
+from ..desktop.win32defs import SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, user32
+
+
+class PatchCover(QWidget):
+    """目标格上的临时背景补丁：拿起点把目标格盖住，落点才露出来。
+
+    Explorer 没有单独隐藏一个桌面图标的手段：位置一写过去那一格立刻可见。
+    为了兑现「落点之前目标格不许出现图标」，在拿起点先截一块背景盖住目标格，
+    `put` 动画结束时撤掉，图标才露出来。
+    """
+
+    def __init__(self) -> None:
+        super().__init__(None)
+        self._pm: QPixmap | None = None
+        self._rect: tuple[int, int, int, int] | None = None
+        self._live = False
+        """目标格确实露在桌面上的时候才跟海景实时帧；被窗口盖住时保持静态。"""
+        self.setWindowFlags(
+            Qt.FramelessWindowHint | Qt.Tool
+            | Qt.WindowDoesNotAcceptFocus | Qt.WindowTransparentForInput
+        )
+        self.setAttribute(Qt.WA_ShowWithoutActivating, True)
+        self.setAttribute(Qt.WA_TransparentForMouseEvents, True)
+        # 半透明背景：窗口第一次绘制前是透明的，不会闪黑块。
+        self.setAttribute(Qt.WA_TranslucentBackground, True)
+        self._timer = QTimer(self)
+        self._timer.setInterval(60)
+        self._timer.timeout.connect(self._refresh)
+
+    def paintEvent(self, _event) -> None:
+        if self._pm is not None:
+            painter = QPainter(self)
+            painter.drawPixmap(0, 0, self._pm)
+
+    def hideEvent(self, event) -> None:
+        self._timer.stop()
+        super().hideEvent(event)
+
+    def _refresh(self) -> None:
+        """从海景画布取当前像素：地形从海底变沙滩时补丁跟着变。"""
+        if not self._live or self._rect is None:
+            return
+        layer = current_layer()
+        if layer is None:
+            return
+        data = layer.snapshot(self._rect)
+        if not data:
+            return
+        left, top, right, bottom = self._rect
+        bw, bh = right - left, bottom - top
+        qimg = QImage(data, bw, bh, bw * 4, QImage.Format_ARGB32).copy()
+        self._pm = QPixmap.fromImage(qimg)
+        self.update()
+
+    def cover(self, rect: tuple[int, int, int, int], below_hwnd: int) -> bool:
+        """截 `rect` 处的背景铺上来；截不到就返回 False（退回旧行为）。
+
+        只截主屏：`ImageGrab(all_screens=True)` 的 bbox 在多屏下和图标坐标
+        对不上（实测截到了另一块屏）。目标格不在主屏时宁可不盖，也不盖错。
+        """
+        sw = user32.GetSystemMetrics(0)
+        sh = user32.GetSystemMetrics(1)
+        if rect[0] < 0 or rect[1] < 0 or rect[2] > sw or rect[3] > sh:
+            return False
+        try:
+            img = ImageGrab.grab(bbox=rect).convert("RGB")
+        except Exception as exc:
+            print(f"[DeskPet] 目标格背景补丁截取失败: {type(exc).__name__}: {exc}")
+            return False
+        w, h = img.size
+        # 目标格被别的窗口盖住时不能换成海景像素，否则会在窗口上挖一个洞；
+        # 只有截图和海景画布对得上（确实露在桌面上）才启用实时帧。
+        self._live = False
+        layer = current_layer()
+        if layer is not None:
+            snap = layer.snapshot(rect)
+            if snap:
+                i = ((h // 2) * w + w // 2) * 4
+                cr, cg, cb = img.getpixel((w // 2, h // 2))
+                if (abs(snap[i + 2] - cr) <= 16 and abs(snap[i + 1] - cg) <= 16
+                        and abs(snap[i] - cb) <= 16):
+                    self._live = True
+        qimg = QImage(img.tobytes("raw", "RGB"), w, h, w * 3,
+                      QImage.Format_RGB888).copy()
+        self._pm = QPixmap.fromImage(qimg)
+        self._rect = rect
+        self.setGeometry(*rect)
+        self.show()
+        if below_hwnd:
+            # 压在机器人下面：它走到目标格时脚和身体不能被补丁盖住。
+            user32.SetWindowPos(
+                int(self.winId()), int(below_hwnd), 0, 0, 0, 0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+            )
+        else:
+            # 没有机器人可压时就贴桌面：补丁同样不许盖到应用窗口上。
+            zorder.ensure_above_desktop(int(self.winId()))
+        # 立刻同步画一遍：接下来 apply_move 会阻塞事件循环（最多 800ms），
+        # 不先画的话窗口会以未绘制状态停在那里，看起来就是一块黑屏。
+        self.repaint()
+        self._timer.start()   # 之后跟着海景画布实时刷新
+        return True
 
 
 class Choreographer:
@@ -25,6 +131,7 @@ class Choreographer:
         self.perform_move = perform_move
         self.folder_feet = folder_feet
         self._provider = QFileIconProvider()
+        self._cover: PatchCover | None = None
 
     def _fallback_foot(self) -> tuple[int, int]:
         return (1180, 700)
@@ -78,6 +185,7 @@ class Choreographer:
         leaves its old cell the instant the bot grabs it, so the gesture reads
         as a real drag instead of the desktop silently reshuffling.
         """
+        self._drop_cover()          # 上一轮万一没走到落点，先清干净
         self.bot.set_bubble("")
         self.bot.walk_to(
             step.foot[0], step.foot[1],
@@ -88,6 +196,9 @@ class Choreographer:
 
     def _lifted(self, step, icon, apply_move, done) -> None:
         self.bot.set_carry(icon)
+        # 拿起点：先盖住目标格，再写坐标。图标此时已经在目标格下方，
+        # 但用户看不到；补丁一直留到 put 结束。
+        self._cover_target(step)
         try:
             apply_move()
         except Exception as exc:   # a failed push must not end the whole run
@@ -100,6 +211,34 @@ class Choreographer:
         )
 
     def _settled(self, done) -> None:
+        self._drop_cover()
         self.bot.set_carry(None)
         self.bot.play("idle", 80)
         done()
+
+    # ---------- target-cell patch ----------
+    def _cover_target(self, step) -> None:
+        """盖住目标格；截不到背景就不盖（宁可退旧行为也不盖错颜色）。"""
+        w, h = step.size
+        rect = (step.cell[0], step.cell[1],
+                step.cell[0] + w, step.cell[1] + h)
+        if self._cover is None:
+            self._cover = PatchCover()
+        try:
+            below = int(self.bot.winId()) if self.bot.isVisible() else 0
+        except Exception:
+            below = 0
+        if not self._cover.cover(rect, below):
+            self._drop_cover()
+
+    def _drop_cover(self) -> None:
+        """撤掉补丁。图标在拿起点就已经画在补丁下面，撤掉即露出。
+
+        这里**不能**再同步重绘 Explorer：用户正在拖文件时 Explorer 停在拖拽
+        循环里，`UpdateWindow` 会把 Qt 主线程一起卡住（实测机器人僵住 + 补丁
+        来不及绘制闪黑块）。
+        """
+        cover = self._cover
+        if cover is None or not cover.isVisible():
+            return
+        cover.hide()

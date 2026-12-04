@@ -116,6 +116,35 @@ class CreatureLayer:
         self._spawn_all()
 
     # ---------------------------------------------------------------- 摆位
+    def refresh(self, fld: Field) -> None:
+        """图标变化后只刷新水道，**不重置活物**。
+
+        之前每次地形提交都整个重建 CreatureLayer：_t 归零、所有实体回到
+        出生点，用户看到海鸥和船集体瞬移、翅膀相位跳变（2026-11-27 拍板修掉）。
+        水道按新场重算；只有船会「搁浅」（所在格变成了陆地），受影响的
+        个体单独挪到新水道，其余一切保持连续。
+        """
+        self._lanes = self._water_lanes(fld)
+        w, h = self.size
+        need = fld.cfg.shore_code + int(round(
+            self.cfg.shore_margin_px / max(0.1, fld.cfg.span / 255.0)))
+        px = fld.img.load()
+        gw, gh = fld.img.size
+        for e in self.entities:
+            if e.kind != "boat":
+                continue                      # 海鸥在天上飞，不受岛屿变化影响
+            gx = min(gw - 1, max(0, int(e.x / w * gw)))
+            gy = min(gh - 1, max(0, int(e.y / h * gh)))
+            if px[gx, gy] >= need:
+                continue                      # 还在水道上，不动
+            lanes = self._lanes or [(int(h * 0.80), 0, w)]
+            low = [s for s in lanes if h * 0.42 <= s[0] <= h * 0.90] or lanes
+            usable = [s for s in low if s[2] - s[1] >= 60] or low
+            y, x0, x1 = usable[self.rng.randrange(len(usable))]
+            e.y = float(y)
+            e.x = self.rng.uniform(x0, max(x0 + 1, x1 - 16))
+            e.lane = (x0 + 1, x1 - 1)
+
     def _water_lanes(self, fld: Field) -> list[tuple[int, int, int]]:
         """筛出可通航的**水道段**：[(y, x0, x1), ...]，逻辑格。
 

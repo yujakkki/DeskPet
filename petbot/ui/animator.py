@@ -3,6 +3,9 @@ from __future__ import annotations
 
 from typing import Callable
 
+# 个别状态要自己的帧间隔：待机的桨叶每帧才转 22.5°，260ms 一格会看成卡顿。
+STATE_MS = {"idle": 110}
+
 
 class Animator:
     def __init__(self, frame_ms: int = 110, idle_frame_ms: int = 260):
@@ -39,7 +42,8 @@ class Animator:
 
     @property
     def phase(self) -> int:
-        ms = self.idle_frame_ms if self.state == "idle" else self.frame_ms
+        ms = STATE_MS.get(self.state) or (
+            self.idle_frame_ms if self.state == "idle" else self.frame_ms)
         return int(self._elapsed // ms)
 
     @property

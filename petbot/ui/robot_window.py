@@ -12,44 +12,190 @@ from __future__ import annotations
 import sys
 
 from PySide6.QtCore import QPointF, Qt, QTimer, QSize
-from PySide6.QtGui import QIcon, QImage, QPainter, QPixmap, QRegion
+from PySide6.QtGui import QColor, QGuiApplication, QIcon, QImage, QPainter, QPixmap, QRegion
 from PySide6.QtWidgets import QApplication, QWidget
 
 if sys.platform == "win32":
+    from ..desktop import zorder
     from ..desktop.win32defs import user32
 
 from .animator import Animator
-from .sprites import foot_px, frame_pixmap, sprite_size
+from . import sprites as _sp
+from .sprites import (BASE_SCALE, HELD_BOTTOM, HELD_TOP, foot_px, frame_pixmap,
+                      sprite_size)
 
 TICK_MS = 16
 
 
+class SpeechBubble(QWidget):
+    """漫画式像素气泡：挂在宠物右上角，尾巴指向宠物（2026-11-28 用户定）。
+
+    独立窗口，不动宠物窗口尺寸；文字走 ring.render_pixel_text（硬边像素字）。
+    """
+
+    GRID, SCALE = 10, 2     # 20px 像素字（2026-11-28：原 12×2=24px 偏大，缩到正文标准 20px）
+    PAD = 8                 # 内留白收小
+    TAIL_H = 16
+    MIN_MS = 1500           # 每条消息最短停留
+    MAX_MS = 1500           # 到点自动消失；统一 1.5s，不按长度延长
+    INK = "#3B1409"
+    PAPER = "#FCF5D7"
+
+    def __init__(self) -> None:
+        super().__init__(None)
+        # 不再是 TOPMOST：气泡只允许压在宠物上面，别越过宠物去盖应用窗口。
+        self.setWindowFlags(Qt.FramelessWindowHint | Qt.Tool
+                            | Qt.WindowDoesNotAcceptFocus)
+        self.setAttribute(Qt.WA_TranslucentBackground, True)
+        self.setAttribute(Qt.WA_ShowWithoutActivating, True)
+        self.setAttribute(Qt.WA_TransparentForMouseEvents, True)
+        self._imgs: list[QImage] = []
+        self._anchor = None          # callable -> (x, y) 屏幕坐标
+        self._below = None           # callable -> 宠物 hwnd（气泡贴它正上方）
+        self._shown_at = 0.0
+        self._t_min = QTimer(self)       # 最短停留计时
+        self._t_min.setSingleShot(True)
+        self._t_min.timeout.connect(self._do_hide)
+        self._t_max = QTimer(self)       # 自动消失计时
+        self._t_max.setSingleShot(True)
+        self._t_max.timeout.connect(self._do_hide)
+
+    def attach(self, anchor, below=None) -> None:
+        self._anchor = anchor
+        self._below = below
+        self._reposition()
+
+    def set_text(self, text: str) -> None:
+        import time
+        text = (text or "").strip()
+        if not text:
+            # 被清空：没到最短停留就补足，否则立即消失
+            self._t_max.stop()
+            if self.isVisible() and self._imgs:
+                left = self.MIN_MS - (time.monotonic() - self._shown_at) * 1000
+                if left > 0:
+                    self._t_min.start(int(left))
+                else:
+                    self._do_hide()
+            else:
+                self._do_hide()
+            return
+        self._t_min.stop()
+        self._t_max.stop()
+        if self._owner_hwnd() == 0:
+            # 宠物没上屏（全屏暂停 / 被收起来）：气泡也不许冒出来压应用窗口
+            self._do_hide()
+            return
+        lines = [text[i:i + 12] for i in range(0, len(text), 12)]
+        self._imgs = [self._img(line) for line in lines]
+        w = max(i.width() for i in self._imgs) + self.PAD * 2 + 8
+        h = (sum(i.height() for i in self._imgs)
+             + 6 * (len(self._imgs) - 1) + self.PAD * 2 + self.TAIL_H)
+        self.setFixedSize(w, h)
+        if not self.isVisible():
+            self.show()
+        self._reposition()
+        self._raise_to_owner()
+        self.update()
+        # 没人清空也会自动消失：长消息按长度延长，封顶 LONG_MS
+        self._shown_at = time.monotonic()
+        self._t_max.start(self.MAX_MS)
+
+    def _do_hide(self) -> None:
+        self._t_min.stop()
+        self._t_max.stop()
+        self._imgs = []
+        self.hide()
+
+    def _owner_hwnd(self) -> int | None:
+        """宠物窗口句柄；拿不到（非 Windows / 没挂回调）返回 None。"""
+        if sys.platform != "win32" or self._below is None:
+            return None
+        return int(self._below() or 0)
+
+    def _raise_to_owner(self) -> None:
+        """气泡插在宠物正上方：宠物贴着桌面，气泡只压宠物一格。"""
+        owner = self._owner_hwnd()
+        if owner:
+            zorder.place_directly_above(int(self.winId()), owner)
+
+    def _img(self, line: str) -> QImage:
+        from ..convert import ring
+        ring._load_pixel_fonts()
+        # 网格 10 必须配 10px 原生字形族；用 12px 族缩到 10px 会糊（2026-11-28 修）
+        fam = (ring.PIXEL_FAMILY_10 if self.GRID <= 10 and ring.PIXEL_FAMILY_10
+               else ring.PIXEL_FAMILY)
+        img = ring.render_pixel_text(line, fam, self.GRID,
+                                     QColor(self.INK), 0.5)
+        return img.scaled(img.width() * self.SCALE, img.height() * self.SCALE,
+                          Qt.IgnoreAspectRatio, Qt.FastTransformation)
+
+    def _reposition(self) -> None:
+        if self._anchor is None or not self._imgs:
+            return
+        ax, ay = self._anchor()
+        scr = QGuiApplication.primaryScreen().availableGeometry()
+        x = ax - self.width() // 2     # 正上方：气泡水平居中于宠物
+        y = ay - self.height() - 2
+        x = max(scr.left() + 4, min(x, scr.right() - self.width() - 4))
+        y = max(scr.top() + 4, min(y, scr.bottom() - self.height() - 4))
+        self.move(x, y)
+
+    def paintEvent(self, _e) -> None:
+        if not self._imgs:
+            return
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing, False)
+        bw = self.width() - 8
+        bh = self.height() - self.TAIL_H
+        p.fillRect(4, 0, bw, bh, QColor(self.INK))            # 深描边
+        p.fillRect(8, 4, bw - 8, bh - 8, QColor(self.PAPER))  # 纸白底
+        p.fillRect(8, 4, bw - 8, 2, QColor("#E4A362"))        # 顶部亮线
+        # 底部居中的阶梯尾巴，尖端指向宠物头顶
+        tail_x = (self.width() - 12) // 2
+        for i in range(4):
+            p.fillRect(tail_x, bh + i * 4, 12 - i * 3, 4, QColor(self.INK))
+        y = 4 + self.PAD - 2
+        for img in self._imgs:
+            p.drawImage((self.width() - img.width()) // 2, y, img)
+            y += img.height() + 6
+
+
 class RobotWindow(QWidget):
     def __init__(self, scale: int = 3, speed: float = 420.0, frame_ms: int = 110,
-                 idle_frame_ms: int = 260):
+                 idle_frame_ms: int = 260, skin: str = "saucer"):
         super().__init__(None)
-        self.scale = max(1, scale)
+        self.scale = max(10, int(scale))     # 百分比：100 = 原尺寸
         self.speed = float(speed)
         self.anim = Animator(frame_ms, idle_frame_ms)
+        self._held_top_row = HELD_TOP
+        self.set_skin(skin)
         w, h = sprite_size(self.scale)
         self._sprite_w, self._sprite_h = w, h
         # Icon sits directly on top of the head: no overlap, nothing hidden.
         self._sprite_y = self.HELD_SIZE
         self._foot_offset = self._sprite_y + foot_px(self.scale)  # icon strip + foot line
         win_w = max(w, self.HELD_SIZE)
-        self.setFixedSize(win_w, h + self.HELD_SIZE + 8 * self.scale)
+        self.setFixedSize(win_w, h + self.HELD_SIZE + round(8 * self._f()))
         self.setAttribute(Qt.WA_TranslucentBackground, True)
         self.setAttribute(Qt.WA_ShowWithoutActivating, True)
+        # 不用 WindowStaysOnTopHint：桌宠只该压在桌面图标上面，
+        # 文件夹 / 浏览器 / 全屏应用都要能盖住它（2026-11-30 用户定）。
         self.setWindowFlags(
-            Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.Tool
-            | Qt.WindowDoesNotAcceptFocus
+            Qt.FramelessWindowHint | Qt.Tool | Qt.WindowDoesNotAcceptFocus
         )
 
         self._foot = QPointF(0, 0)
         self._target: QPointF | None = None
         self._on_arrive = None
         self._held: QPixmap | None = None
+        self._held_img: QImage | None = None  # 裁边后的原图，体型变化时重采样
+        self._facing = 1          # 1 = 朝右, -1 = 朝左（镜像绘制）
         self._bubble = ""
+        self._bubble_win = SpeechBubble()
+        self._bubble_win.attach(self._bubble_anchor, self._hwnd_or_zero)
+        self._clicks: list[float] = []   # 左键连点时间戳（彩蛋用）
+        self._click_level = 0
         self._follow = None   # callback(foot_x, foot_y) - drags the real icon
         self._progress: float | None = None
         self._on_file_drop = None
@@ -72,21 +218,68 @@ class RobotWindow(QWidget):
         self._timer = QTimer(self)
         self._timer.setInterval(TICK_MS)
         self._timer.timeout.connect(self._tick)
+        self._paused = False
+        # 层级看门狗：普通窗口 show 的落点不确定（实测有一次直接压住浏览器），
+        # 也可能被桌面顶掉。每 300ms 校一次「紧贴桌面之上」，在位时不重设。
+        self._z_timer = QTimer(self)
+        self._z_timer.setInterval(300)
+        self._z_timer.timeout.connect(self._ensure_z)
+        self._z_timer.start()
         self._update_mask()
 
     def _update_mask(self) -> None:
         """Only the robot's own pixels eat mouse clicks, not the empty strip
-        below its feet - otherwise右键桌面 near the pet would grab it."""
-        bottom = self.height() if self._bubble else self._foot_offset
+        below its feet - otherwise右键桌面 near the pet would grab it.
+
+        飞碟的图标挂在机腹下方、会压到脚下那条线以外，所以提着图标时
+        mask 必须跟着放宽，否则图标直接被裁掉。
+        """
+        bottom = self._foot_offset
+        if self._held is not None:
+            bottom = max(bottom, self._sprite_y + round(HELD_BOTTOM * self._f()))
         self.setMask(QRegion(0, 0, self.width(), min(bottom, self.height())))
 
     # ---------- geometry ----------
     def show_at(self, x: float, y: float) -> None:
         self._foot = QPointF(x, y)
         self._place()
+        if self._paused:            # 全屏中只记位置，不冒头
+            return
         self.show()
         self._keep_no_activate()
+        self._ensure_z()
         self._timer.start()
+
+    def set_paused(self, paused: bool) -> None:
+        """全屏应用期间整只收起来：停 60Hz 重绘并隐藏。
+
+        它本来就压在全屏画面下面，留着只会持续重绘、跟着视频/游戏抢合成。
+        隐藏保留位置和动画相位，退出全屏原地接着走，不瞬移。
+        """
+        if paused == self._paused:
+            return
+        self._paused = paused
+        if paused:
+            self._timer.stop()
+            self._bubble_win.set_text("")
+            self.hide()
+        else:
+            self.show()
+            self._keep_no_activate()
+            self._ensure_z()
+            self._timer.start()
+
+    def _hwnd_or_zero(self) -> int:
+        """气泡挂点用：宠物没上屏就返回 0（气泡不跟一个看不见的窗口排列）。"""
+        if sys.platform != "win32" or not self.isVisible():
+            return 0
+        return int(self.winId())
+
+    def _ensure_z(self) -> None:
+        """把桌宠钉在「图标之上、所有应用之下」这一格。"""
+        if sys.platform != "win32":
+            return
+        zorder.ensure_above_desktop(int(self.winId()))
 
     def _keep_no_activate(self) -> None:
         """Clicking the pet must never focus/raise Explorer's desktop behind it."""
@@ -103,10 +296,43 @@ class RobotWindow(QWidget):
     def _place(self) -> None:
         self.move(round(self._foot.x() - self._sprite_w / 2),
                   round(self._foot.y() - self._foot_offset))
+        if hasattr(self, "_bubble_win"):
+            self._bubble_win._reposition()
+
+    def _bubble_anchor(self) -> tuple[int, int]:
+        """气泡挂点：宠物窗口中线、头顶高度（屏幕坐标）。"""
+        return (self.x() + self.width() // 2, self.y() + self._sprite_y)
+
+    def moveEvent(self, e) -> None:
+        super().moveEvent(e)
+        if getattr(self, "_bubble_win", None) is not None:
+            self._bubble_win._reposition()
+
+    def closeEvent(self, e) -> None:
+        if getattr(self, "_bubble_win", None) is not None:
+            self._bubble_win.close()
+        super().closeEvent(e)
 
     @property
     def foot(self) -> tuple[int, int]:
         return round(self._foot.x()), round(self._foot.y())
+
+    def set_scale(self, scale: int) -> None:
+        """热切换体型（百分比）。原地改尺寸，保留脚下位置。"""
+        scale = max(10, int(scale))
+        if scale == self.scale:
+            return
+        self.scale = scale
+        w, h = sprite_size(scale)
+        self._sprite_w, self._sprite_h = w, h
+        self._sprite_y = self.HELD_SIZE
+        self._foot_offset = self._sprite_y + foot_px(scale)
+        win_w = max(w, self.HELD_SIZE)
+        self.setFixedSize(win_w, h + self.HELD_SIZE + round(8 * self._f()))
+        self._apply_held_size()  # 正提着图标时跟随新体型重采样
+        self._update_mask()      # 必须重算，否则旧 mask 会把新身体裁掉
+        self._place()
+        self.update()
 
     @property
     def foot_offset(self) -> int:
@@ -123,7 +349,13 @@ class RobotWindow(QWidget):
             return
         self._target = target
         self._on_arrive = on_arrive
-        self.anim.set_state("walk")
+        # Face the walking direction; sprites are drawn front-on and mirrored.
+        dx = target.x() - self._foot.x()
+        if dx > 1:
+            self._facing = 1
+        elif dx < -1:
+            self._facing = -1
+        self.anim.set_state("carry" if self._held is not None else "walk")
 
     def is_walking(self) -> bool:
         return self._target is not None
@@ -140,7 +372,7 @@ class RobotWindow(QWidget):
             if distance <= step:
                 self._foot = self._target
                 self._target = None
-                self.anim.set_state("idle")
+                self.anim.set_state("carry" if self._held is not None else "idle")
                 self._place()
                 callback, self._on_arrive = self._on_arrive, None
                 if callback:
@@ -166,6 +398,10 @@ class RobotWindow(QWidget):
         self._on_context_menu = callback
 
     def mousePressEvent(self, event) -> None:
+        if event.button() == Qt.LeftButton:
+            self._count_click()          # 左键连点彩蛋，不影响原有右键拖拽/菜单
+            event.ignore()
+            return
         if event.button() != Qt.RightButton:
             event.ignore()
             return
@@ -221,8 +457,50 @@ class RobotWindow(QWidget):
             self._on_context_menu(int(pos.x()), int(pos.y()))
         event.accept()
 
+    def _role_report(self) -> str:
+        label = _sp.skin_meta(self._skin).get("label") or self._skin
+        return f"{label}报道！"
+
+    def _count_click(self) -> None:
+        """左键连点彩蛋：2/1s 报到，5/2s 干啥？，10/4s 彩蛋长串。"""
+        import time
+        from ._easter import EASTER_EGG
+        now = time.monotonic()
+        self._clicks = [t for t in self._clicks if now - t <= 4.0]
+        self._clicks.append(now)
+        c1 = sum(1 for t in self._clicks if now - t <= 1.0)
+        c2 = sum(1 for t in self._clicks if now - t <= 2.0)
+        c4 = len(self._clicks)
+        level = 3 if c4 >= 10 else 2 if c2 >= 5 else 1 if c1 >= 2 else 0
+        if level == 0:
+            self._click_level = 0      # 停顿够久，重置，下轮可再触发
+            return
+        if level > self._click_level:
+            self._click_level = level
+            msg = {1: self._role_report(), 2: "干啥？", 3: EASTER_EGG}[level]
+            self.set_bubble(msg)
+
     # ---------- visuals ----------
     HELD_SIZE = 52  # matches the real desktop icon height (76x52 from LVIR_ICON)
+    # 飞碟把图标吸在机腹下的光束里（HELD_TOP 是图标上缘行，见 sprites.py），
+    # 不再举在头顶，所以不需要原来那套"头顶透明行 + 重合量"的补偿。
+    def _f(self) -> float:
+        """当前显示倍率（1.0 = 原尺寸）。scale 是百分比。"""
+        return max(10, self.scale) / BASE_SCALE
+
+    def _held_top(self) -> int:
+        return self._sprite_y + round(self._held_top_row * self._f())
+
+    def set_skin(self, name: str) -> None:
+        """换角色素材（2026-11-28）。举头顶 / 机腹吸两种搬运姿态由 skin.json 决定。"""
+        _sp.set_skin(name)
+        self._skin = name
+        meta = _sp.skin_meta(name)
+        if meta.get("carry") == "belly":
+            self._held_top_row = HELD_TOP
+        else:
+            self._held_top_row = _sp.top_row(name) - self.HELD_SIZE + 6
+        self.update()
 
     def set_carry(self, icon: QIcon | None) -> None:
         """Real system icon: trim transparent padding, then scale to HELD_SIZE.
@@ -233,13 +511,29 @@ class RobotWindow(QWidget):
         """
         if icon is None:
             self._held = None
+            self._held_img = None
+            self._update_mask()
             return
         raw = icon.pixmap(QSize(256, 256)).toImage().convertToFormat(QImage.Format_ARGB32)
-        trimmed = self._trim_transparent(raw)
-        self._held = QPixmap.fromImage(trimmed).scaled(
-            QSize(self.HELD_SIZE, self.HELD_SIZE),
-            Qt.KeepAspectRatio, Qt.SmoothTransformation,
-        )
+        self._held_img = self._trim_transparent(raw)
+        self._apply_held_size()
+
+    def _apply_held_size(self) -> None:
+        """搬运图标随体型缩放：52px 只是 100% 的参考值。
+
+        0.5 倍时挂点/窗口高度全部按 f 缩放，图标若保持 52px 会超出窗口
+        底边被裁掉一半（实测 11px）。改成 round(52*f) 后与机腹挂点几何
+        （HELD_TOP/HELD_BOTTOM 都是素材像素行）在任意体型下自洽。
+        """
+        if self._held_img is None:
+            self._held = None
+        else:
+            size = max(1, round(self.HELD_SIZE * self._f()))
+            self._held = QPixmap.fromImage(self._held_img).scaled(
+                QSize(size, size),
+                Qt.KeepAspectRatio, Qt.SmoothTransformation,
+            )
+        self._update_mask()
 
     @staticmethod
     def _trim_transparent(img: QImage) -> QImage:
@@ -323,39 +617,42 @@ class RobotWindow(QWidget):
     def set_bubble(self, text: str) -> None:
         if text != self._bubble:
             self._bubble = text
+            self._bubble_win.set_text(text)
             self._update_mask()
 
     def paintEvent(self, _event) -> None:
         painter = QPainter(self)
         painter.setRenderHint(QPainter.Antialiasing, False)
         sprite_x = (self.width() - self._sprite_w) // 2
-        painter.drawPixmap(sprite_x, self._sprite_y, frame_pixmap(self.anim.state, self.anim.phase, self.scale))
+        sprite = frame_pixmap(self.anim.state, self.anim.phase, self.scale)
+        # 待机统一朝左；行走/搬运按移动方向。
+        mirror = self.anim.state == "idle" or self._facing < 0
+        if mirror:
+            painter.save()
+            painter.translate(sprite_x + sprite.width(), self._sprite_y)
+            painter.scale(-1, 1)
+            painter.drawPixmap(0, 0, sprite)
+            painter.restore()
+        else:
+            painter.drawPixmap(sprite_x, self._sprite_y, sprite)
 
         if self._held is not None:
-            # Bottom-align inside the strip so the icon always touches the head,
-            # regardless of its aspect ratio.
+            # 图标吸在机腹下的光束里，上缘压在光束截断处
             x = (self.width() - self._held.width()) // 2
-            y = self.HELD_SIZE - self._held.height()
-            painter.drawPixmap(x, y, self._held)
+            painter.drawPixmap(x, self._held_top(), self._held)
 
         if self._progress is not None:
+            # 像素风进度条：深描边 + 纸白底槽 + 硬边绿填充（2026-11-28 用户定）
             from PySide6.QtGui import QColor
-            bar_w = max(32, self.width() - 12)
+            bar_w = max(64, self.width() - 24)
             bar_x = (self.width() - bar_w) // 2
-            bar_y = self._foot_offset - 7
-            painter.fillRect(bar_x, bar_y, bar_w, 4, QColor(255, 255, 255, 190))
-            painter.fillRect(bar_x, bar_y, int(bar_w * self._progress), 4, QColor("#1d9e75"))
-
-        if self._bubble:
-            from PySide6.QtGui import QColor, QFont, QFontMetrics
-            font = QFont("Microsoft YaHei", 9)
-            painter.setFont(font)
-            fm = QFontMetrics(font)
-            tw = fm.horizontalAdvance(self._bubble)
-            bx = max(0, (self.width() - tw) // 2 - 6)
-            by = max(0, self.height() - 8 * self.scale)
-            painter.fillRect(bx, by, tw + 12, fm.height() + 6, QColor(255, 255, 255, 220))
-            painter.setPen(QColor("#3b3527"))
-            painter.drawText(bx + 6, by + fm.ascent() + 3, self._bubble)
+            bar_h = 12
+            bar_y = 6      # 放头顶上方，别压住腿
+            painter.fillRect(bar_x - 4, bar_y - 4, bar_w + 8, bar_h + 8, QColor("#3B1409"))
+            painter.fillRect(bar_x, bar_y, bar_w, bar_h, QColor("#FCF5D7"))
+            fill_w = round(bar_w * max(0.0, min(1.0, self._progress)))
+            if fill_w > 0:
+                painter.fillRect(bar_x, bar_y, fill_w, bar_h, QColor("#1d9e75"))
+                painter.fillRect(bar_x, bar_y, fill_w, 2, QColor("#5fc9a4"))
 
         painter.end()

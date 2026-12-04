@@ -88,53 +88,86 @@ def hot_strips(fld: Field, size: tuple[int, int], height: int = 48,
     return strips
 
 
-def build_frames(
-    base_small: Image.Image,
-    fld: Field,
-    cfg: WaveConfig,
-    block: int,
-) -> tuple[list[Image.Image], list[tuple[int, int, int, int]]]:
-    """预生成 N 帧。返回 (帧列表, 横条脏区列表)。
+def paint_wave_frame(
+    img: Image.Image, fld: Field, cfg: WaveConfig, i: int,
+    bayer: Image.Image | None,
+) -> None:
+    """把第 i 帧浪就地画到 img 上。
 
-    帧是**整块逻辑画布**（480×270，约 0.4MB/帧，8 帧才 3MB），
-    横条脏区由调用方在每帧上裁 —— 只更新有海岸的那几条。
+    `build_frames` 逐帧调用；液态变形过渡期（controller）也逐帧现算单帧，
+    让浪跟着变形中的海岸线走。`bayer` 传调用方缓存的噪声图，
+    避免变形期逐帧重掷导致浪尾碎沫闪烁。
     """
     shore = fld.cfg.shore_code
     per_code = fld.cfg.span / 255.0
     width_codes = max(1, int(round(cfg.width_px / per_code)))
     travel_codes = max(1, int(round(cfg.travel_px / per_code)))
-    lw, lh = base_small.size
-
-    bayer = _noise_full(lw, lh) if cfg.alpha_edge > 0 else None
+    lw, lh = img.size
     foam = Image.new("RGB", (lw, lh), cfg.color)
+    t = (i % cfg.frames) / cfg.frames
+    for phase in cfg.phases:
+        p = (t + phase) % 1.0
+        if cfg.ease:
+            import math
+            p = 0.5 - 0.5 * math.cos(2.0 * math.pi * p)
+        off = int(round(travel_codes * p))
+        lo = max(0, shore + off)
+        hi = min(255, lo + width_codes)
 
-    def band_mask(lo: int, hi: int) -> Image.Image:
-        return fld.img.point(_band_lut(lo, hi)).resize((lw, lh), Image.NEAREST)
+        # 尾部（朝岸一侧）用噪声打掉一半像素，才有「浪在退」的意思；
+        # 前沿保持实心 —— 浪尖是硬的，浪尾是散的。
+        if bayer is not None:
+            tail = fld.img.point(
+                _band_lut(max(0, lo - width_codes), lo - 1)
+            ).resize((lw, lh), Image.NEAREST)
+            dens = tail.point(lambda v: int(v * cfg.alpha_edge))
+            diff = ImageChops.subtract(dens, bayer, scale=1.0, offset=127)
+            img.paste(foam, mask=diff.point(lambda v: 255 if v >= 128 else 0))
+
+        img.paste(foam, mask=fld.img.point(_band_lut(lo, hi)).resize(
+            (lw, lh), Image.NEAREST))
+
+
+def draw_wave_frame(
+    base_small: Image.Image, fld: Field, cfg: WaveConfig, i: int,
+    bayer: Image.Image | None = None,
+) -> Image.Image:
+    """现算单帧浪（液态变形过渡期用）。"""
+    if bayer is None and cfg.alpha_edge > 0:
+        bayer = _noise_full(*base_small.size)
+    img = base_small.copy()
+    paint_wave_frame(img, fld, cfg, i, bayer)
+    return img
+
+
+def build_frames(
+    base_small: Image.Image,
+    fld: Field,
+    cfg: WaveConfig,
+    block: int,
+    bayer: Image.Image | None = None,
+) -> tuple[list[Image.Image], list[tuple[int, int, int, int]]]:
+    """预生成 N 帧。返回 (帧列表, 横条脏区列表)。
+
+    帧是**整块逻辑画布**（480×270，约 0.4MB/帧，8 帧才 3MB），
+    横条脏区由调用方在每帧上裁 —— 只更新有海岸的那几条。
+    `bayer` 传入调用方缓存的噪声图，保证与 `draw_wave_frame` 用的
+    是同一张：落定提交那一刻浪尾碎沫才不会突然换一副图案。
+    """
+    lw, lh = base_small.size
+    if bayer is None and cfg.alpha_edge > 0:
+        bayer = _noise_full(lw, lh)
 
     frames: list[Image.Image] = []
     for i in range(cfg.frames):
-        t = i / cfg.frames
         img = base_small.copy()
-        for phase in cfg.phases:
-            p = (t + phase) % 1.0
-            if cfg.ease:
-                import math
-                p = 0.5 - 0.5 * math.cos(2.0 * math.pi * p)
-            off = int(round(travel_codes * p))
-            lo = max(0, shore + off)
-            hi = min(255, lo + width_codes)
-
-            # 尾部（朝岸一侧）用噪声打掉一半像素，才有「浪在退」的意思；
-            # 前沿保持实心 —— 浪尖是硬的，浪尾是散的。
-            if bayer is not None:
-                tail = band_mask(max(0, lo - width_codes), lo - 1)
-                dens = tail.point(lambda v: int(v * cfg.alpha_edge))
-                diff = ImageChops.subtract(dens, bayer, scale=1.0, offset=127)
-                img.paste(foam, mask=diff.point(lambda v: 255 if v >= 128 else 0))
-
-            img.paste(foam, mask=band_mask(lo, hi))
+        paint_wave_frame(img, fld, cfg, i, bayer)
         frames.append(img)
 
+    shore = fld.cfg.shore_code
+    per_code = fld.cfg.span / 255.0
+    travel_codes = max(1, int(round(cfg.travel_px / per_code)))
+    width_codes = max(1, int(round(cfg.width_px / per_code)))
     strips = hot_strips(fld, (lw, lh),
                         reach_codes=shore + travel_codes + width_codes + 2)
     return frames, strips

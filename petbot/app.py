@@ -1,11 +1,13 @@
-"""Wires tray, hotkeys, preview, orchestrator and the over-threshold peek."""
+"""Wires tray, preview, orchestrator and the periodic tidy reminder."""
 from __future__ import annotations
 
 import ctypes
+import threading
 import time
+import webbrowser
 from pathlib import Path
 
-from PySide6.QtCore import QFileInfo, QPoint, QTimer
+from PySide6.QtCore import QFileInfo, QObject, QPoint, QTimer, Signal
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import QFileIconProvider, QMenu
 
@@ -15,13 +17,15 @@ from .convert.bridge import ConvertBridge, find_cli
 from .convert.ring import RingMenu
 from .core.orchestrator import Orchestrator
 from .desktop.scan import scan
-from .desktop.win32defs import MONITORENUMPROC, MONITORINFO, kernel32, user32
+from .desktop.win32defs import (MONITORENUMPROC, MONITORINFO,
+                                is_fullscreen_active, kernel32, user32)
 from .fsops.undo import undo_last
 from .scene.controller import SceneConfig, SceneRunner
-from .ui.hotkey import HotkeyPoller
 from .ui.preview_dialog import confirm_plan
 from .ui.robot_window import RobotWindow
 from .ui.tray import TrayController
+from .update import check as check_update
+from .update import repo_of as update_repo
 
 
 def _primary_rect() -> tuple[int, int, int, int]:
@@ -43,6 +47,12 @@ def _primary_rect() -> tuple[int, int, int, int]:
                 out[0] if out else (0, 0, 1920, 1080))
 
 
+class _UpdateBridge(QObject):
+    """更新检查跑在后台线程，结果用信号切回主线程（QTimer 不能跨线程用）。"""
+
+    done = Signal(object, bool)          # (info|None, manual)
+
+
 class DeskPetApp:
     def __init__(self, qapp, settings: dict | None = None):
         self.qapp = qapp
@@ -53,17 +63,23 @@ class DeskPetApp:
             speed=bot_cfg["speed_px_per_sec"],
             frame_ms=bot_cfg["frame_ms"],
             idle_frame_ms=bot_cfg.get("idle_frame_ms", 260),
+            skin=bot_cfg.get("skin", "saucer"),
         )
         self.bot.set_drag_end_callback(self._save_home)
         self.bot.set_context_menu_callback(self._show_pet_menu)
-        self.orch = Orchestrator(self.settings, self.bot)
-        self._last_peek = 0.0
+        self.orch = Orchestrator(self.settings, self.bot,
+                                 home_provider=self._home_foot)
 
-        # ---- sea scene: same process as the pet (stage G) ----
+        # ---- wallpaper scene: same process as the pet (stage G) ----
         # SceneRunner 自己开线程建壁纸窗，所以这里只构造、延迟 start，
         # 不让首次建场的 ~100ms 卡住机器人第一帧。
-        self.scene = SceneRunner(_primary_rect(), SceneConfig(),
-                                 on_error=self._on_scene_error)
+        # 主题来自 设置→桌面壁纸（settings.scene.theme，默认海岛）。
+        from .scene.theme import ALIASES as _THEME_ALIASES
+        _tid = self.settings.get("scene", {}).get("theme", "open-01")
+        self.scene = SceneRunner(
+            _primary_rect(),
+            SceneConfig(theme_id=_THEME_ALIASES.get(_tid, _tid)),
+            on_error=self._on_scene_error)
         self.scene_enabled = bool(self.settings.get("scene", {}).get("enabled", True))
         if self.scene_enabled:
             QTimer.singleShot(300, self._scene_start)
@@ -75,7 +91,8 @@ class DeskPetApp:
         self.ring = RingMenu()
         self.ring.picked.connect(self._guard(self._on_ring_picked))
         cli = find_cli(conv_cfg.get("filee_dir"))
-        self.bridge = ConvertBridge(cli, conv_cfg.get("max_parallel", 2))
+        self.bridge = ConvertBridge(cli, conv_cfg.get("max_parallel", 2),
+                                    conv_cfg.get("output_dir") or "")
         self.bridge.progress.connect(self._guard(self._on_conv_progress))
         self.bridge.done.connect(self._guard(self._on_conv_done))
         self.bridge.failed.connect(self._guard(self._on_conv_failed))
@@ -85,22 +102,104 @@ class DeskPetApp:
             key: self._guard(fn) for key, fn in {
                 "summon": self.summon, "stop": self.stop,
                 "undo": self.undo, "reset_home": self._reset_home,
+                "settings": self.open_settings, "feedback": self.open_feedback,
+                "update": self.open_update,
                 "scene_toggle": self.toggle_scene, "quit": self.quit,
             }.items()
         })
-        self.hotkeys = HotkeyPoller({
-            key: self._guard(fn) for key, fn in {
-                "summon": self.summon, "stop": self.stop, "undo": self.undo,
-            }.items()
-        }, self.settings["hotkeys"])
-        self.hotkeys.start()
-
         self.peek_timer = QTimer()
         self.peek_timer.setInterval(60_000)
         self.peek_timer.timeout.connect(self.peek)
         self.peek_timer.start()
         QTimer.singleShot(4000, self.peek)  # first check shortly after launch
+
+        # ---- fullscreen pause: 游戏 / 全屏视频 / 演示期间收起桌宠 ----
+        # 海景那边由 SceneRunner 自己查同一个状态，两边各停各的。
+        self._fs_paused = False
+        self._fs_timer = QTimer()
+        self._fs_timer.setInterval(1000)
+        self._fs_timer.timeout.connect(self._guard(self._fullscreen_check))
+        self._fs_timer.start()
+
+        # ---- 更新推送（默认开：启动 15s 后一次，之后每 check_hours 小时）----
+        self._update_info: tuple[str, str] | None = None
+        self._update_busy = False
+        self._update_bridge = _UpdateBridge()
+        self._update_bridge.done.connect(self._guard(self._on_update_checked))
+        upd = self.settings.get("update") or {}
+        if upd.get("enabled", True) and update_repo(self.settings):
+            QTimer.singleShot(15_000, self._guard(self.check_updates))
+            hours = float(upd.get("check_hours", 24) or 24)
+            self._update_timer = QTimer()
+            self._update_timer.setInterval(int(hours * 3_600_000))
+            self._update_timer.timeout.connect(self._guard(self.check_updates))
+            self._update_timer.start()
         self._show_home()                   # live on the desktop from the start
+        QTimer.singleShot(700, self._greet)  # 开机出现后报到：<角色名>报道！
+
+    # ---------- fullscreen pause ----------
+    def _fullscreen_check(self) -> None:
+        """有全屏应用 → 收起桌宠并停掉 60Hz 重绘；退出全屏放回原位。
+
+        整理中不打断：行走靠 `_tick` 推进，停了会让整理卡在半路。
+        """
+        active = is_fullscreen_active()
+        if active == self._fs_paused:
+            return
+        if active and self.orch.running:
+            return                      # 下一拍再判断，整理完再收
+        self._fs_paused = active
+        self.bot.set_paused(active)
+
+    # ---------- update push ----------
+    def check_updates(self, manual: bool = False) -> None:
+        """后台查 GitHub Releases；结果走信号回主线程。"""
+        if self._update_busy:
+            return
+        if not update_repo(self.settings):
+            if manual:
+                self.bot.set_bubble("还没配置仓库")
+            return
+        self._update_busy = True
+
+        def work():
+            info = None
+            try:
+                info = check_update(self.settings)
+            finally:
+                self._update_busy = False
+            self._update_bridge.done.emit(info, manual)
+
+        threading.Thread(target=work, daemon=True, name="UpdateCheck").start()
+
+    def _on_update_checked(self, info, manual: bool) -> None:
+        if info:
+            self._update_info = info
+            tag = info[0]
+            self.bot.set_bubble(f"有新版本 {tag}")
+            self.bot.play("peek", 2200)
+            self.tray.set_label("update", f"下载新版本 {tag}")
+            return
+        if manual:
+            self.bot.set_bubble("已经是最新")
+            self.tray.set_label("update", "检查更新")
+
+    def open_update(self) -> None:
+        """有更新就打开下载页；没有就当手动检查。"""
+        if self._update_info:
+            webbrowser.open(self._update_info[1])
+            return
+        self.check_updates(manual=True)
+
+    # ---------- settings window ----------
+    def open_settings(self) -> None:
+        """单例设置窗：已开着就前置，不重复建。"""
+        if not hasattr(self, "_settings_win") or self._settings_win is None:
+            from .ui.settings_window import SettingsWindow
+            self._settings_win = SettingsWindow(self)
+        self._settings_win.show()
+        self._settings_win.raise_()
+        self._settings_win.activateWindow()
 
     # ---------- always-on-desktop home position ----------
     def _default_home(self) -> tuple[int, int]:
@@ -111,14 +210,24 @@ class DeskPetApp:
         return (geo.right() - self.bot.width() // 2 - 24,
                 geo.bottom() - self.bot.foot_offset - 8)
 
-    def _show_home(self) -> None:
+    def _home_foot(self) -> tuple[int, int]:
+        """常驻位置：拖动保存过的 home，否则主屏右下角。"""
         home = self.settings["bot"].get("home")
         if (isinstance(home, list) and len(home) == 2
                 and self._on_screen(int(home[0]), int(home[1]))):
-            x, y = int(home[0]), int(home[1])
-        else:
-            x, y = self._default_home()
+            return int(home[0]), int(home[1])
+        return self._default_home()
+
+    def _show_home(self) -> None:
+        x, y = self._home_foot()
         self.bot.show_at(x, y)
+
+    def _greet(self) -> None:
+        """角色出现 / 切换时报到：<角色名>报道！"""
+        from .ui import sprites as _sp
+        name = getattr(self.bot, "_skin", "")
+        label = _sp.skin_meta(name).get("label") or name
+        self.bot.set_bubble(f"{label}报道！")
 
     @staticmethod
     def _on_screen(x: int, y: int) -> bool:
@@ -135,11 +244,17 @@ class DeskPetApp:
         print(f"[DeskPet] 新位置 {x},{y}")
 
     def _reset_home(self) -> None:
+        if self.orch.running:
+            self.bot.set_bubble("正在整理中…")
+            return
         self.settings["bot"].pop("home", None)
         save_settings(self.settings)
         x, y = self._default_home()
-        self.bot.show_at(x, y)
         self.bot.set_bubble("回到默认位置")
+        if self.bot.isVisible():
+            self.bot.walk_to(x, y)      # 走过去，不瞬移
+        else:
+            self.bot.show_at(x, y)
 
     # ---------- sea scene switch ----------
     def _on_scene_error(self, msg: str) -> None:
@@ -173,13 +288,30 @@ class DeskPetApp:
         self.tray.set_label(
             "scene_toggle", "关闭海景" if self.scene.running else "开启海景")
 
+    # ---------- bug feedback ----------
+    def open_feedback(self) -> None:
+        """右键 / 托盘「反馈 bug」：弹对话框，写完描述直接发到作者邮箱。"""
+        from .ui.feedback_dialog import FeedbackDialog
+
+        if getattr(self, "_feedback_win", None) is None:
+            self._feedback_win = FeedbackDialog(self)
+        self._feedback_win.refresh()
+        self._feedback_win.show()
+        self._feedback_win.raise_()
+        self._feedback_win.activateWindow()
+
     def _show_pet_menu(self, x: int, y: int) -> None:
         """Right-click on the robot itself - same powers as the tray icon."""
         menu = QMenu()
         running = self.orch.running
+        upd_label = (f"下载新版本 {self._update_info[0]}"
+                     if self._update_info else "检查更新")
         for label, fn, enabled in (
             ("整理桌面…", self.summon, not running),
             ("停止整理", self.stop, running),
+            ("设置…", self.open_settings, True),
+            ("反馈 bug", self.open_feedback, True),
+            (upd_label, self.open_update, True),
             ("撤销上一批", self.undo, True),
             ("关闭海景" if self.scene.running else "开启海景",
              self.toggle_scene, True),
@@ -265,6 +397,18 @@ class DeskPetApp:
         else:
             text = "转好了"
         self.bot.set_bubble(text)
+        if outputs:
+            self._after_convert(outputs)
+
+    def _after_convert(self, outputs: list) -> None:
+        """完成动作（2026-11-28 用户定）：转换完打开输出目录 / 什么都不做。"""
+        if self.settings.get("convert", {}).get("after_finish", "open") != "open":
+            return
+        try:
+            import os
+            os.startfile(str(Path(outputs[0]).parent))   # noqa: S606 - 资源管理器
+        except OSError:
+            pass
 
     def _on_conv_failed(self, source: str, message: str) -> None:
         self.bot.set_progress(None)
@@ -306,6 +450,9 @@ class DeskPetApp:
     def _run_plan(self, plan) -> None:
         # A drag during a pick/carry would strand the orchestrator's callback.
         self.bot.draggable = False
+        # 全屏暂停里被叫起来干活：必须恢复 tick，行走靠它推进
+        self._fs_paused = False
+        self.bot.set_paused(False)
         self.orch.run(plan, on_done=self._report)
 
     def _report(self, info: dict) -> None:
@@ -337,19 +484,65 @@ class DeskPetApp:
         self.bot.play("peek", 2200)
 
     def peek(self) -> None:
-        if self.orch.running or not self.settings.get("peek_enabled", True):
+        """周期提醒（2026-11-28 用户定：不再数文件个数，改成每天/每周）。"""
+        if self.orch.running:
             return
-        cooldown = self.settings.get("peek_cooldown_hours", 6) * 3600
-        if time.time() - self._last_peek < cooldown:
+        secs = {"off": 0, "daily": 86_400, "weekly": 604_800}.get(
+            self.settings.get("peek_period", "daily"), 86_400)
+        if secs <= 0:
             return
-        plan = scan(self.settings, want_icons=False)
-        threshold = self.settings.get("threshold", 30)
-        if plan.count <= threshold:
+        last = float(self.settings.get("peek_last_ts", 0))
+        if last <= 0:                      # 首次运行只记时，不打扰
+            self.settings["peek_last_ts"] = time.time()
+            save_settings(self.settings)
             return
-        self._last_peek = time.time()
+        if time.time() - last < secs:
+            return
+        self.settings["peek_last_ts"] = time.time()
+        save_settings(self.settings)
         self._ensure_visible()
-        self.bot.set_bubble(f"桌面有 {plan.count} 个文件了")
+        self.bot.set_bubble("该收拾一下桌面了")
         self.bot.play("peek", 3000)
+
+    def _scene_switch_theme(self, theme_id: str) -> None:
+        """设置页选了新主题：停旧线程（join 撤壁纸窗）→ 换新 SceneRunner。
+
+        必须整个换 Runner 而不是改 cfg —— 主题参数（地形/月球段）在
+        Runner 构造时一次性落进 cfg，中途换主题等于换一套参数。
+        """
+        from .scene.theme import ALIASES as _THEME_ALIASES
+        tid = _THEME_ALIASES.get(theme_id, theme_id)
+        if getattr(self.scene.cfg, "theme_id", None) == tid:
+            return
+        was_running = self.scene.running or self.scene_enabled
+        self._scene_stop()
+        self.scene = SceneRunner(_primary_rect(),
+                                 SceneConfig(theme_id=tid),
+                                 on_error=self._on_scene_error)
+        if was_running:
+            QTimer.singleShot(300, self._scene_start)
+            self.bot.set_bubble("换壁纸喽")
+
+    # ---------- settings hot apply ----------
+    def apply_settings(self) -> None:
+        """把 settings 里能热应用的项推给运行中的部件（写盘由保存按钮负责）。"""
+        bot_cfg = self.settings.get("bot", {})
+        self.bot.speed = float(bot_cfg.get("speed_px_per_sec", self.bot.speed))
+        self.bot.set_scale(int(bot_cfg.get("scale", self.bot.scale)))
+        skin = bot_cfg.get("skin", "saucer")
+        if getattr(self.bot, "_skin", skin) != skin:
+            self.bot.set_skin(skin)
+            self.tray.set_icon()
+            self._greet()          # 切换角色后报到
+        conv = self.settings.get("convert", {})
+        self.bridge.output_dir = conv.get("output_dir") or ""
+        theme = self.settings.get("scene", {}).get("theme")
+        if theme:
+            self._scene_switch_theme(theme)
+
+    def save_settings_now(self) -> None:
+        save_settings(self.settings)
+        self.apply_settings()
 
     def quit(self) -> None:
         self._scene_stop()          # 壁纸窗必须随进程一起撤掉

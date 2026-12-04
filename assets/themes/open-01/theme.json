@@ -1,0 +1,40 @@
+{
+  "label": "海岛",
+  "kind": "sea",
+  "scene": {
+    "sea": "ocean-open-01.png",
+    "sand": "sand-warm-02.png",
+    "wave_frames": 40,
+    "wave_travel": 24,
+    "wave_width": 4,
+    "open_waves": 0
+  },
+  "terrain": {
+    "wet_px": 10,
+    "foam_px": 12,
+    "foam_color": [245, 247, 242],
+    "shallow_px": 64,
+    "shallow_solid": 0.25,
+    "shallow_faint_solid": 0.25,
+    "shallow_faint2_solid": 0.375,
+    "shallow_cut_thin": 2,
+    "palette": 40,
+    "sand_palette": 8,
+    "wet_shade": 0.9,
+    "dome_shade": 1.0,
+    "dome_ramp_px": 12,
+    "shallow_inner": [136, 212, 188],
+    "shallow_color": [136, 212, 188],
+    "shallow_faint": [100, 193, 172],
+    "shallow_faint2": [81, 183, 164],
+    "sand_contrast": 1.02,
+    "sand_dim": 0.93,
+    "icon_pad": 0.0,
+    "pad_pad": 10,
+    "label_color": [228, 190, 142],
+    "sand_tile": 1024,
+    "shore_wobble_codes": 2,
+    "decor_count": 0,
+    "dither": true
+  }
+}

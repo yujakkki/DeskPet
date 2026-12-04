@@ -19,10 +19,13 @@ from ..ui.choreography import Choreographer
 
 
 class Orchestrator:
-    def __init__(self, settings: dict, bot, journal: Journal | None = None):
+    def __init__(self, settings: dict, bot, journal: Journal | None = None,
+                 home_provider=None):
         self.settings = settings
         self.bot = bot
         self.journal = journal or Journal()
+        # 常驻位置（默认主屏右下角）。由 app 注入；不注入时退回 settings 里的 home。
+        self._home_provider = home_provider
         self.stopped = False
         self._plan: Plan | None = None
         self._batch = ""
@@ -44,6 +47,15 @@ class Orchestrator:
     def running(self) -> bool:
         return self._plan is not None
 
+    def _home_foot(self) -> tuple[int, int] | None:
+        """机器人整理完该回的常驻位置。"""
+        if self._home_provider is not None:
+            return self._home_provider()
+        home = self.settings.get("bot", {}).get("home")
+        if isinstance(home, (list, tuple)) and len(home) == 2:
+            return int(home[0]), int(home[1])
+        return None
+
     def run(self, plan: Plan, on_progress=None, on_done=None) -> str:
         if self.running:
             raise RuntimeError("整理正在进行中")
@@ -56,7 +68,7 @@ class Orchestrator:
         self._on_done = on_done
 
         self._created.clear()
-        QTimer.singleShot(200, lambda: self._start(plan))
+        QTimer.singleShot(200, self._start)
 
         self.journal.append(self._batch, "begin", count=plan.count,
                             desktop=str(plan.desktop), dry_run=bool(self.settings.get("dry_run")))
@@ -67,7 +79,7 @@ class Orchestrator:
         })
         return self._batch
 
-    def _start(self, plan: Plan) -> None:
+    def _start(self) -> None:
         # No silent pre-arrange any more: the centre block gets freed as the
         # bot claims its slots, and the strays are pushed into columns by the
         # bot afterwards, one icon at a time. That also removes the wall of
@@ -77,8 +89,12 @@ class Orchestrator:
 
         feet = category_feet(self.settings)
         self._choreo = Choreographer(self.bot, self.settings, self._perform, feet)
-        self.bot.show_at(max(80, plan.moves[0].foot[0] - 500) if plan.moves and plan.moves[0].foot else 120,
-                         plan.moves[0].foot[1] if plan.moves and plan.moves[0].foot else 600)
+        # 不瞬移到图标旁边：机器人从常驻位置一路走过去。
+        # 只有还没上屏（首帧）时才直接落位。
+        if not self.bot.isVisible():
+            home = self._home_foot()
+            if home is not None:
+                self.bot.show_at(home[0], home[1])
         self._next()
 
     def _perform(self, item, done) -> None:
@@ -120,7 +136,6 @@ class Orchestrator:
             self._begin_tidy()
             return
         item = self._plan.moves[self._index]
-        self.bot.set_bubble(f"{self._index + 1}/{len(self._plan.moves)}  {item.name}")
         if self._on_progress:
             self._on_progress(self._index + 1, len(self._plan.moves), item)
 
@@ -196,7 +211,6 @@ class Orchestrator:
         if step is None:
             self._after_tidy()
             return
-        self.bot.set_bubble(f"摆图标 {self._tidy_i + 1}/{len(self._steps)}  {step.name}")
         icon = self._choreo.icon_for(step.path)
         self._choreo.push(step, icon,
                           lambda: self._apply_tidy(step),
@@ -237,7 +251,6 @@ class Orchestrator:
         desktop = self._plan.desktop if self._plan else None
         self.journal.append(self._batch, "end", moved=self._moved, failed=self._failed,
                             stopped=self.stopped, tidied=self._tidy_i)
-        self._plan = None
         # Safety net: if the walk was interrupted, leave a tidy desktop behind.
         # The batch pass paints once at the end, so this never flickers.
         if desktop is not None and not self.stopped:
@@ -246,6 +259,15 @@ class Orchestrator:
             except Exception as exc:
                 print(f"[DeskPet] 收尾排列失败: {type(exc).__name__}: {exc}")
         self.bot.set_bubble("整理完成" if not self.stopped else "已收工")
+        # 走回常驻位置再收工：这段路期间 running 仍为 True，拖拽也仍被拒绝。
+        home = self._home_foot()
+        if home is not None:
+            self.bot.walk_to(home[0], home[1], on_arrive=self._report_done)
+        else:
+            self._report_done()
+
+    def _report_done(self) -> None:
+        self._plan = None
         if self._on_done:
             self._on_done({"batch": self._batch, "moved": self._moved,
                            "failed": self._failed, "stopped": self.stopped,

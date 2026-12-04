@@ -321,6 +321,108 @@ user32.GetWindowRect.argtypes = [wintypes.HWND, ctypes.POINTER(RECT)]
 user32.MonitorFromWindow.argtypes = [wintypes.HWND, wintypes.DWORD]
 user32.MonitorFromWindow.restype = wintypes.HMONITOR
 
+# ---- 全屏应用检测（阶段 F 待办 #1）----
+# 全屏游戏 / 全屏视频 / PPT 演示期间，壁纸层和桌宠继续重绘只会掉帧、抢 GPU，
+# 用户能直接感觉到。shell32 这个查询是系统自己维护的状态，比自己拼
+# 「前景窗口矩形 == 屏幕矩形」可靠：它认得出 D3D 独占全屏和演示设置。
+QUNS_NOT_PRESENT = 1
+QUNS_BUSY = 2                       # 有全屏应用，或开了演示设置
+QUNS_RUNNING_D3D_FULL_SCREEN = 3    # 独占全屏游戏
+QUNS_PRESENTATION_MODE = 4
+QUNS_ACCEPTS_NOTIFICATIONS = 5      # 正常桌面
+QUNS_QUIET_TIME = 6
+QUNS_APP = 7
+
+FULLSCREEN_STATES = (QUNS_BUSY, QUNS_RUNNING_D3D_FULL_SCREEN,
+                     QUNS_PRESENTATION_MODE)
+
+shell32.SHQueryUserNotificationState.argtypes = [ctypes.POINTER(ctypes.c_int)]
+shell32.SHQueryUserNotificationState.restype = ctypes.c_long   # HRESULT
+
+
+def query_notification_state() -> int:
+    """当前 QUNS_* 状态；查不到返回 0（当作「没有全屏」）。"""
+    state = ctypes.c_int(0)
+    hr = shell32.SHQueryUserNotificationState(ctypes.byref(state))
+    return state.value if hr == 0 else 0
+
+
+def is_fullscreen_active() -> bool:
+    """有全屏应用在跑（游戏 / 视频 / 演示）→ 场景和桌宠都该停。
+
+    两条判据并联：系统状态机（QUNS）是主判据，前台窗口铺满屏幕是兜底。
+    2026-11-29 实测：无边框全屏窗口两拍内两者都命中；最大化窗口两者都不命中，
+    所以不会把「最大化浏览器」误判成全屏。
+    """
+    if query_notification_state() in FULLSCREEN_STATES:
+        return True
+    return foreground_covers_monitor()
+
+
+user32.IsZoomed.argtypes = [wintypes.HWND]
+user32.IsZoomed.restype = wintypes.BOOL
+kernel32.GetCurrentProcessId.restype = wintypes.DWORD
+
+SHELL_WINDOW_CLASSES = {
+    "Progman", "WorkerW", "Shell_TrayWnd", "Shell_SecondaryTrayWnd",
+    "SHELLDLL_DefView", "SysListView32",
+}
+
+
+def monitor_rects() -> list[tuple[int, int, int, int]]:
+    """每块屏的完整矩形（rcMonitor，含任务栏）。
+
+    全屏判定必须用整块屏：工作区被任务栏吃掉一条，永远到不了 100%。
+    """
+    out: list[tuple[int, int, int, int]] = []
+
+    @MONITORENUMPROC
+    def cb(hmon, _hdc, _rc, _data):
+        info = MONITORINFO()
+        info.cbSize = ctypes.sizeof(MONITORINFO)
+        if user32.GetMonitorInfoW(hmon, ctypes.byref(info)):
+            r = info.rcMonitor
+            out.append((r.left, r.top, r.right, r.bottom))
+        return True
+
+    user32.EnumDisplayMonitors(None, None, cb, 0)
+    return out
+
+
+def foreground_covers_monitor(min_cover: float = 0.98) -> bool:
+    """前台窗口是否铺满它所在的那块屏，且**不是最大化**。
+
+    为什么需要这条兜底：`SHQueryUserNotificationState` 对部分无边框全屏游戏
+    不翻转，只查 QUNS 会漏。
+    为什么排除最大化：任务栏设成自动隐藏时，最大化窗口也能铺满整屏。
+    实测（2026-11-29 本机 1080p）：Chrome 最大化 96.3%，无边框全屏 100.0%。
+    """
+    fg = user32.GetForegroundWindow()
+    if not fg or user32.IsZoomed(fg):
+        return False
+
+    cls = ctypes.create_unicode_buffer(128)
+    user32.GetClassNameW(fg, cls, 128)
+    if cls.value in SHELL_WINDOW_CLASSES:
+        return False
+
+    pid = wintypes.DWORD()
+    user32.GetWindowThreadProcessId(fg, ctypes.byref(pid))
+    if pid.value == kernel32.GetCurrentProcessId():
+        return False
+
+    rc = RECT()
+    if not user32.GetWindowRect(fg, ctypes.byref(rc)):
+        return False
+
+    best = 0.0
+    for m in monitor_rects():
+        w = min(rc.right, m[2]) - max(rc.left, m[0])
+        h = min(rc.bottom, m[3]) - max(rc.top, m[1])
+        if w > 0 and h > 0:
+            best = max(best, (w * h) / float((m[2] - m[0]) * (m[3] - m[1])))
+    return best >= min_cover
+
 WINEVENTPROC = ctypes.WINFUNCTYPE(
     None, wintypes.HANDLE, wintypes.DWORD, wintypes.HWND,
     wintypes.LONG, wintypes.LONG, wintypes.DWORD, wintypes.DWORD,
@@ -340,6 +442,35 @@ user32.EnumDisplayMonitors.argtypes = [
 user32.EnumDisplayMonitors.restype = wintypes.BOOL
 user32.GetMonitorInfoW.argtypes = [wintypes.HMONITOR, ctypes.POINTER(MONITORINFO)]
 user32.GetMonitorInfoW.restype = wintypes.BOOL
+
+
+# ---- 低级鼠标钩子（转换圆环「点屏幕任意处取消」用）----
+WH_MOUSE_LL = 14
+WM_LBUTTONDOWN = 0x0201
+WM_MBUTTONDOWN = 0x0203
+WM_RBUTTONDOWN = 0x0204
+
+# dwExtraInfo 是 ULONG_PTR，wintypes 没有对应项，用指针尺寸的 c_size_t
+ULONG_PTR = WPARAM  # c_size_t
+
+
+class MSLLHOOKSTRUCT(ctypes.Structure):
+    _fields_ = [
+        ("pt", POINT),
+        ("mouseData", wintypes.DWORD),
+        ("flags", wintypes.DWORD),
+        ("time", wintypes.DWORD),
+        ("dwExtraInfo", ULONG_PTR),
+    ]
+
+
+MOUSEHOOKPROC = ctypes.WINFUNCTYPE(LRESULT, ctypes.c_int, WPARAM, LPARAM)
+user32.SetWindowsHookExW.argtypes = [ctypes.c_int, MOUSEHOOKPROC, wintypes.HINSTANCE, wintypes.DWORD]
+user32.SetWindowsHookExW.restype = wintypes.HHOOK
+user32.UnhookWindowsHookEx.argtypes = [wintypes.HHOOK]
+user32.UnhookWindowsHookEx.restype = wintypes.BOOL
+user32.CallNextHookEx.argtypes = [wintypes.HHOOK, ctypes.c_int, WPARAM, LPARAM]
+user32.CallNextHookEx.restype = LRESULT
 
 
 def monitor_work_areas() -> list[tuple[int, int, int, int]]:

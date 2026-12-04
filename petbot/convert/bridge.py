@@ -50,15 +50,19 @@ class _Worker(QThread):
     progressed = Signal(float)
     finished_job = Signal(bool, list, str, str)   # ok, outputs, notice, error
 
-    def __init__(self, cli: Path, source: str, target: str, parent=None):
+    def __init__(self, cli: Path, source: str, target: str, output_dir: str = "",
+                 parent=None):
         super().__init__(parent)
         self.cli = cli
         self.source = source
         self.target = target
+        self.output_dir = output_dir
 
     def run(self) -> None:
         args = [str(self.cli), "convert", self.source] + \
                categories.cli_args(self.source, self.target) + ["--json"]
+        if self.output_dir:
+            args += ["-o", self.output_dir]
         kw = {}
         if sys.platform == "win32":
             kw["creationflags"] = CREATE_NO_WINDOW
@@ -135,10 +139,12 @@ class ConvertBridge(QObject):
     failed = Signal(str, str)          # source, message
     idle = Signal()
 
-    def __init__(self, cli: Path | None = None, max_parallel: int = MAX_PARALLEL, parent=None):
+    def __init__(self, cli: Path | None = None, max_parallel: int = MAX_PARALLEL,
+                 output_dir: str = "", parent=None):
         super().__init__(parent)
         self.cli = cli
         self.max_parallel = max(1, int(max_parallel))
+        self.output_dir = output_dir
         self._running: list[_Worker] = []
         self._queue: list[tuple[str, str]] = []
 
@@ -163,7 +169,7 @@ class ConvertBridge(QObject):
     def _pump(self) -> None:
         while self._queue and len(self._running) < self.max_parallel:
             source, target = self._queue.pop(0)
-            worker = _Worker(self.cli, source, target, self)
+            worker = _Worker(self.cli, source, target, self.output_dir, self)
             self._running.append(worker)
             worker.progressed.connect(lambda f, s=source: self.progress.emit(s, f))
             worker.finished_job.connect(

@@ -49,7 +49,7 @@ def main() -> int:
         shots.append(ring.grab().toImage())
         ring.close()
 
-    w = 288
+    w = RingMenu().size().width() or 380  # 窗体尺寸随 ring.py 常量走
     out = QImage(w * len(shots), w + 34, QImage.Format_ARGB32)
     out.fill(QColor("#242430"))
     p = QPainter(out)

@@ -38,13 +38,16 @@ def main() -> int:
     ap.add_argument("--shot-at", type=float, default=3.0, help="第几秒截图")
     ap.add_argument("--gulls", type=int, default=3)
     ap.add_argument("--boats", type=int, default=2)
+    ap.add_argument("--theme", choices=["sea", "moon"], default="sea",
+                    help="sea = 海岛（默认）；moon = 月球环形山（v1 静帧）")
     ap.add_argument("--no-watch", action="store_true",
                     help="关掉图标变化监测（想测「不动」时的 CPU 占用就用它）")
     args = ap.parse_args()
 
     set_dpi_awareness()
     rect = primary_rect()
-    cfg = SceneConfig(fps=args.fps, gulls=args.gulls, boats=args.boats)
+    cfg = SceneConfig(fps=args.fps, gulls=args.gulls, boats=args.boats,
+                      theme_id={"sea": "open-01", "moon": "moon-01"}[args.theme])
     if args.no_watch:
         cfg.icon_watch_s = 1e9
 
