@@ -51,13 +51,13 @@
   },
   "peek_last_ts": 0,
   "feedback": {
-    "repo": "",
+    "repo": "yujakkki/DeskPet",
     "email": ""
   },
   "update": {
     "enabled": true,
     "check_hours": 24,
-    "repo": ""
+    "repo": "yujakkki/DeskPet"
   },
   "scene": {
     "theme": "moon-01"
