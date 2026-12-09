@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>DeskPet · 桌面上的像素桌宠</title>
-<meta name="description" content="一只住在桌面角落的像素机器人：把图标按类型归位、把文件拖过去原地换格式，壁纸是一片会跟着图标走的像素海岛。">
+<meta name="description" content="桌面太乱？一只住在角落的像素机器人把它收拾干净：图标按类型归位，文件拖过去原地换格式，壁纸是一片跟着图标走的像素海岛。">
 <meta name="theme-color" content="#ffffff">
 <link rel="icon" href="assets/img/favicon.png" type="image/png">
 <link rel="stylesheet" href="styles.css">
@@ -19,11 +19,16 @@
 
   <!-- ============ 一屏：它是谁 ============ -->
   <section class="panel hero" data-panel aria-labelledby="hero-title">
+
+    <!-- 左上角：一堆带文件名的像素图标从画面外倾倒下来。
+         离左上角越近越规整，越远越歪、越糊、越淡；图标由 app.js 生成 -->
+    <div class="hero__mess" aria-hidden="true"></div>
+
     <div class="hero__copy">
-      <h1 id="hero-title">桌面上住了一只<br>小机器人</h1>
+      <h1 id="hero-title">桌面太乱？<br>你需要我来整理！</h1>
       <p class="lede">
-        它待在角落，顺手把桌面收拾了：图标按类型归位，文件拖过去原地换格式，
-        壁纸是一片跟着图标走的像素海岛。
+        它待在角落，顺手把<strong>桌面收拾了</strong>；壁纸是一片跟着图标走的<strong>像素海岛</strong>；
+        图标按类型归位，文件拖到机器人上面可以<strong>转换格式</strong>。
       </p>
       <div class="hero__act">
         <a class="btn" href="#p-1" data-goto="1">看它干活</a>
@@ -61,26 +66,29 @@
     <div class="demo__frame">
       <iframe data-src="assets/demo/organize.html" title="桌面整理演示：机器人把图标搬进文件夹，海岛随图标增减"></iframe>
     </div>
+    <p class="demo__hint">按住任意图标拖走，松手后原地归位</p>
   </section>
 
-  <!-- ============ 三屏：转换 ============ -->
+  <!-- ============ 三屏：壁纸 ============ -->
   <section class="panel demo" id="p-2" data-panel aria-labelledby="d2">
     <div class="demo__copy">
-      <h2 id="d2">文件原地换装</h2>
-    </div>
-    <div class="demo__frame">
-      <iframe data-src="assets/demo/convert.html" title="格式转换演示：文件拖到桌宠身上原地转换"></iframe>
-    </div>
-  </section>
-
-  <!-- ============ 四屏：壁纸 ============ -->
-  <section class="panel demo" id="p-3" data-panel aria-labelledby="d3">
-    <div class="demo__copy">
-      <h2 id="d3">桌面是一片海</h2>
+      <h2 id="d2">桌面是一片海</h2>
     </div>
     <div class="demo__frame">
       <iframe data-src="assets/demo/wallpaper.html" title="自适应壁纸演示：拖动图标，海岸线跟着走"></iframe>
     </div>
+    <p class="demo__hint">图标一动，海岸线和白浪跟着重算</p>
+  </section>
+
+  <!-- ============ 四屏：转换 ============ -->
+  <section class="panel demo" id="p-3" data-panel aria-labelledby="d3">
+    <div class="demo__copy">
+      <h2 id="d3">文件原地换装</h2>
+    </div>
+    <div class="demo__frame">
+      <iframe data-src="assets/demo/convert.html" title="格式转换演示：文件拖到桌宠身上原地转换"></iframe>
+    </div>
+    <p class="demo__hint">把文件拖到它身上，原地换成你要的格式</p>
   </section>
 
   <!-- ============ 五屏：外观与壁纸主题 ============ -->
@@ -163,6 +171,10 @@
         <span class="pick__name" data-name>海岛</span>
         <span class="pick__dots" data-pick-dots></span>
       </div>
+    </div>
+
+    <div class="duo__cta">
+      <a class="btn" href="#p-0" data-goto="0">回到主页下载</a>
     </div>
   </section>
 
