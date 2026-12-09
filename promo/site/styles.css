@@ -343,6 +343,19 @@ h1 {
   cursor: not-allowed;
 }
 
+/* 已上架：变成可点的深色按钮 */
+.dl__btn.is-live {
+  background: var(--ink);
+  border-color: var(--ink);
+  color: #fcf5d7;
+  text-decoration: none;
+  cursor: pointer;
+}
+
+.dl__btn.is-live:hover {
+  background: #2a251f;
+}
+
 /* 悬浮在右栏的落影：光柱下方一片软椭圆，不再画地平线 */
 .hero__pet::before {
   content: "";
