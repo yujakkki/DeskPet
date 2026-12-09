@@ -1,6 +1,30 @@
 # DeskPet — 桌面清道夫
 
+> 一只住在桌面角落的像素机器人：帮你把图标按类型归位、把文件拖过去原地换格式，再给桌面铺一片跟着图标生长的像素壁纸。
+
+`Python 3.10+` · `PySide6 / Qt 6` · `Win32 API（ctypes 直调）` · `Pillow / NumPy` · `Windows 10 / 11`
+
+![桌面整理演示](promo/organize-poster.png)
+
+**在线演示站**：[yujakkki.github.io/DeskPet](https://yujakkki.github.io/DeskPet/) —— 三个功能的逐帧动图都在里面，可直接嵌作品集。
+
 一个像素风小机器人住在桌面上。你叫它一声，它走到图标脚下、**抱起的瞬间文件就真的搬进文件夹、桌面图标消失**，机器人手上随即出现这个文件的真实图标、把它端到屏幕中央的分类文件夹前放下。**快捷方式不动**。文件搬完之后它不停，继续把桌面上剩下的快捷方式、文件夹、回收站**一个个抱到边上排成整齐的列**——不是刷新一下就挪过去，是逐个走过去搬的。
+
+## 功能演示
+
+| 桌面整理 | 文件原地转换 | 自适应壁纸 |
+| --- | --- | --- |
+| ![桌面整理](promo/organize-poster.png) | ![文件转换](promo/convert-poster.png) | ![自适应壁纸](promo/wallpaper-poster.png) |
+| [看动图](https://yujakkki.github.io/DeskPet/assets/demo/organize.html) | [看动图](https://yujakkki.github.io/DeskPet/assets/demo/convert.html) | [看动图](https://yujakkki.github.io/DeskPet/assets/demo/wallpaper.html) |
+
+搬运细节 GIF：![机器人抱起图标的瞬间](promo/carry-fx.gif)
+
+## 技术栈
+
+- **语言 / 框架**：Python 3.10+，PySide6（Qt 6）做窗口、托盘与设置界面；像素 UI 全自绘，不走 QSS。
+- **系统层**：ctypes 直调 Win32 —— 枚举 Explorer 的 `SysListView32` 读图标坐标、`LVM_SETITEMPOSITION` 落位、`WS_EX_LAYERED` + DIB 差异条带画壁纸、挂到 `WorkerW` 壁纸层、`SHQueryUserNotificationState` 判全屏。
+- **图像管线**：Pillow + NumPy 逐像素生成地形、四档浅滩、岸浪与活物，确定性噪声保证重建不跳变。
+- **工程化**：事务性文件移动 + 可撤销、JSONL 逐步日志、GitHub Actions 自动部署演示站、`tools/make_portable.py` 内嵌 Python 打便携包。
 
 > **授权**：本仓库**代码**以 [MIT](LICENSE) 许可开源；**美术资产**（`assets/` 下的像素角色、皮肤、场景素材）**保留所有权利**，禁止复制、再分发、二次创作与商用。字体文件遵循其自带的 OFL 许可。详见 [LICENSE](LICENSE)。
 
@@ -149,3 +173,13 @@ run.py --smoke              托盘启动 2.5 秒后退出
 - 机器人窗口不抢焦点（显式 `WS_EX_NOACTIVATE`），但为了能右键单击出菜单、右键拖动换位，**不再鼠标穿透**：机器人那块约 64×140 像素的矩形会吃掉鼠标事件；整理进行中只禁拖动、不禁菜单。
 - 混合刷新率双屏下动画用固定 16ms tick，不受显示器刷新率影响。
 - 便携版内嵌官方 Python 运行时 + 依赖，源码直跑、不打包 exe；杀软若提示，本项目只做 `MoveFile`、读取桌面图标坐标，联网仅用于「反馈邮件」和「检查更新」（都可关）。
+
+## 致谢
+
+- [Filee](https://github.com/KnifeLemon/Filee)（[filee.sh](https://filee.sh)，MIT）：本项目「拖文件转格式」直接调用它的 `filee-cli.exe`，转换引擎和 260+ 格式支持全部来自 Filee，不重复造轮子。
+- [Deskland](https://deskland.app)：自适应壁纸的玩法参考——它先证明「壁纸绕着图标长」成立，海岛 / 月球两套主题是我按这个思路用自己的地形管线实现的。
+- [缝合像素字体 Fusion Pixel](https://github.com/TakWolf/fusion-pixel-font)（OFL）：设置窗口、气泡里的中文像素字。
+
+## 联系
+
+问题 / 建议走 [Issues](../../issues)；想直接发邮件用软件内「反馈 bug」，正文会自动附带脱敏的环境信息。
