@@ -91,6 +91,9 @@ class MoonConfig:
     deco_scale: float = 1.0   # 装饰缩放（1.0 = 原尺寸 293×183 物理像素）
     stone_count: int = 12     # 散落石头个数（0 = 关；素材 assets/moon/stones）
     stone_scale: float = 2.0  # 石头缩放（2.0 = 整数倍放大，与玉兔号同量级）
+    astro_area: tuple = (0.0, 0.0, 1.0, 1.0)
+    """宇航员活动框（逻辑尺寸的 0~1 比例，x0,y0,x1,y1）。
+    2026-12-09 用户按桌面蓝框指定：只在这块区域里走，不贴两侧图标栏。"""
     actor_fps: float = 60.0   # 动态层帧率（与地形帧率无关）
     actor_walk_fps: float = 12.0  # 精灵走路循环的切换频率（帧/秒）
     grow_s: float = 0.7       # 出场动画时长（秒）

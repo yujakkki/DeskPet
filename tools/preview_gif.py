@@ -209,6 +209,10 @@ def main(argv=None) -> int:
     def capture(foot, state, phase, folders, files):
         bot.anim.state = state
         bot.anim._elapsed = phase * bot.anim.frame_ms
+        bot.step_carry_fx(32)      # 没有事件循环，手动推进吸入/放下过渡
+        if state == "put" and phase == 0:
+            bot._emit_sparks()     # 落位粒子
+        bot.step_sparks(32)
         frames.append(snap(bot, foot, {"folders": folders, "files": files}))
 
     rest_files = [(i, q["pixmap"], q["name"], 255) for i, q in enumerate(queue)]

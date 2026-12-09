@@ -1,0 +1,185 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>DeskPet · 桌面上的像素桌宠</title>
+<meta name="description" content="一只住在桌面角落的像素机器人：把图标按类型归位、把文件拖过去原地换格式，壁纸是一片会跟着图标走的像素海岛。">
+<meta name="theme-color" content="#ffffff">
+<link rel="icon" href="assets/img/favicon.png" type="image/png">
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+
+<main class="page" data-page-module="deskpet">
+
+  <p class="rail" aria-hidden="true">DESKPET — PIXEL PET FOR WINDOWS</p>
+
+  <nav class="dots" data-dots aria-label="页面索引"></nav>
+
+  <!-- ============ 一屏：它是谁 ============ -->
+  <section class="panel hero" data-panel aria-labelledby="hero-title">
+    <div class="hero__copy">
+      <h1 id="hero-title">桌面上住了一只<br>小机器人</h1>
+      <p class="lede">
+        它待在角落，顺手把桌面收拾了：图标按类型归位，文件拖过去原地换格式，
+        壁纸是一片跟着图标走的像素海岛。
+      </p>
+      <div class="hero__act">
+        <a class="btn" href="#p-1" data-goto="1">看它干活</a>
+        <span class="hero__facts">Windows · 免安装 · 全屏时自动让路</span>
+      </div>
+    </div>
+
+    <div class="hero__side">
+      <figure class="hero__pet">
+        <img class="pet" id="pet" src="assets/img/pet-frame-00.png" width="128" height="156"
+             alt="像素机器人桌宠的待机姿态" decoding="async">
+      </figure>
+
+      <aside class="dl" aria-label="下载">
+        <svg class="dl__icon" viewBox="0 0 16 16" fill="currentColor" shape-rendering="crispEdges" aria-hidden="true">
+          <rect x="6" y="1" width="4" height="7"/>
+          <rect x="3" y="6" width="3" height="3"/>
+          <rect x="10" y="6" width="3" height="3"/>
+          <rect x="3" y="12" width="10" height="2"/>
+        </svg>
+        <div class="dl__text">
+          <strong>下载桌宠</strong>
+          <span>Windows 10 / 11 · 免安装 · 解压即用</span>
+        </div>
+        <button class="dl__btn" type="button" disabled>即将上线</button>
+      </aside>
+    </div>
+  </section>
+
+  <!-- ============ 二屏：整理 ============ -->
+  <section class="panel demo" id="p-1" data-panel aria-labelledby="d1">
+    <div class="demo__copy">
+      <h2 id="d1">图标各回各家</h2>
+    </div>
+    <div class="demo__frame">
+      <iframe data-src="assets/demo/organize.html" title="桌面整理演示：机器人把图标搬进文件夹，海岛随图标增减"></iframe>
+    </div>
+  </section>
+
+  <!-- ============ 三屏：转换 ============ -->
+  <section class="panel demo" id="p-2" data-panel aria-labelledby="d2">
+    <div class="demo__copy">
+      <h2 id="d2">文件原地换装</h2>
+    </div>
+    <div class="demo__frame">
+      <iframe data-src="assets/demo/convert.html" title="格式转换演示：文件拖到桌宠身上原地转换"></iframe>
+    </div>
+  </section>
+
+  <!-- ============ 四屏：壁纸 ============ -->
+  <section class="panel demo" id="p-3" data-panel aria-labelledby="d3">
+    <div class="demo__copy">
+      <h2 id="d3">桌面是一片海</h2>
+    </div>
+    <div class="demo__frame">
+      <iframe data-src="assets/demo/wallpaper.html" title="自适应壁纸演示：拖动图标，海岸线跟着走"></iframe>
+    </div>
+  </section>
+
+  <!-- ============ 五屏：外观与壁纸主题 ============ -->
+  <section class="panel duo" id="p-4" data-panel aria-label="外观和壁纸主题">
+    <div class="pick pick--skin" data-pick>
+      <h2>更多桌宠</h2>
+      <div class="pick__stage">
+        <button class="pick__arrow" type="button" data-step="-1" aria-label="上一款桌宠">
+          <svg viewBox="0 0 54 24" shape-rendering="crispEdges" aria-hidden="true">
+            <rect x="0" y="0" width="12" height="6" fill="currentColor"/>
+            <rect x="42" y="0" width="12" height="6" fill="currentColor"/>
+            <rect x="6" y="6" width="12" height="6" fill="currentColor"/>
+            <rect x="36" y="6" width="12" height="6" fill="currentColor"/>
+            <rect x="12" y="12" width="12" height="6" fill="currentColor"/>
+            <rect x="30" y="12" width="12" height="6" fill="currentColor"/>
+            <rect x="24" y="18" width="6" height="6" fill="currentColor"/>
+          </svg>
+        </button>
+        <figure class="pick__media">
+          <img class="pick__img is-on" src="assets/img/skin-saucer.png" alt="浮空机器人桌宠" data-label="浮空机器人">
+          <img class="pick__img" src="assets/img/skin-cat.png" alt="猫咪机器人桌宠" data-label="猫咪机器人" loading="lazy">
+          <img class="pick__img" src="assets/img/skin-cowboy.png" alt="牛仔机器人桌宠" data-label="牛仔机器人" loading="lazy">
+        </figure>
+        <button class="pick__arrow is-next" type="button" data-step="1" aria-label="下一款桌宠">
+          <svg viewBox="0 0 54 24" shape-rendering="crispEdges" aria-hidden="true">
+            <rect x="0" y="0" width="12" height="6" fill="currentColor"/>
+            <rect x="42" y="0" width="12" height="6" fill="currentColor"/>
+            <rect x="6" y="6" width="12" height="6" fill="currentColor"/>
+            <rect x="36" y="6" width="12" height="6" fill="currentColor"/>
+            <rect x="12" y="12" width="12" height="6" fill="currentColor"/>
+            <rect x="30" y="12" width="12" height="6" fill="currentColor"/>
+            <rect x="24" y="18" width="6" height="6" fill="currentColor"/>
+          </svg>
+        </button>
+      </div>
+      <div class="pick__foot">
+        <span class="pick__name" data-name>浮空机器人</span>
+        <span class="pick__dots" data-pick-dots></span>
+      </div>
+    </div>
+
+    <div class="pick pick--theme" data-pick>
+      <h2>不同的壁纸主题</h2>
+      <div class="pick__stage">
+        <button class="pick__arrow" type="button" data-step="-1" aria-label="上一个壁纸主题">
+          <svg viewBox="0 0 54 24" shape-rendering="crispEdges" aria-hidden="true">
+            <rect x="0" y="0" width="12" height="6" fill="currentColor"/>
+            <rect x="42" y="0" width="12" height="6" fill="currentColor"/>
+            <rect x="6" y="6" width="12" height="6" fill="currentColor"/>
+            <rect x="36" y="6" width="12" height="6" fill="currentColor"/>
+            <rect x="12" y="12" width="12" height="6" fill="currentColor"/>
+            <rect x="30" y="12" width="12" height="6" fill="currentColor"/>
+            <rect x="24" y="18" width="6" height="6" fill="currentColor"/>
+          </svg>
+        </button>
+        <figure class="pick__media">
+          <div class="pick__img is-on" data-live-frame data-label="海岛">
+            <iframe data-src="assets/demo/wallpaper.html?plain" title="海岛壁纸主题动态预览" tabindex="-1"></iframe>
+          </div>
+          <div class="pick__img" data-label="去月球">
+            <video poster="assets/img/moon-real-poster.jpg" autoplay muted loop playsinline preload="metadata">
+              <source src="assets/video/moon-real.webm" type="video/webm">
+              <source src="assets/video/moon-real.mp4" type="video/mp4">
+            </video>
+          </div>
+        </figure>
+        <button class="pick__arrow is-next" type="button" data-step="1" aria-label="下一个壁纸主题">
+          <svg viewBox="0 0 54 24" shape-rendering="crispEdges" aria-hidden="true">
+            <rect x="0" y="0" width="12" height="6" fill="currentColor"/>
+            <rect x="42" y="0" width="12" height="6" fill="currentColor"/>
+            <rect x="6" y="6" width="12" height="6" fill="currentColor"/>
+            <rect x="36" y="6" width="12" height="6" fill="currentColor"/>
+            <rect x="12" y="12" width="12" height="6" fill="currentColor"/>
+            <rect x="30" y="12" width="12" height="6" fill="currentColor"/>
+            <rect x="24" y="18" width="6" height="6" fill="currentColor"/>
+          </svg>
+        </button>
+      </div>
+      <div class="pick__foot">
+        <span class="pick__name" data-name>海岛</span>
+        <span class="pick__dots" data-pick-dots></span>
+      </div>
+    </div>
+  </section>
+
+  <span class="chevron" data-chevron aria-hidden="true">
+    <svg viewBox="0 0 54 24" focusable="false" shape-rendering="crispEdges">
+      <rect x="0" y="0" width="12" height="6" fill="currentColor"/>
+      <rect x="42" y="0" width="12" height="6" fill="currentColor"/>
+      <rect x="6" y="6" width="12" height="6" fill="currentColor"/>
+      <rect x="36" y="6" width="12" height="6" fill="currentColor"/>
+      <rect x="12" y="12" width="12" height="6" fill="currentColor"/>
+      <rect x="30" y="12" width="12" height="6" fill="currentColor"/>
+      <rect x="24" y="18" width="6" height="6" fill="currentColor"/>
+    </svg>
+  </span>
+
+</main>
+
+<script src="app.js"></script>
+</body>
+</html>

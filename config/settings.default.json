@@ -39,8 +39,7 @@
     "idle_frame_ms": 260,
     "scale": 100,
     "skin": "saucer",
-    "walk_demo": false,
-    "home": [0, 0]
+    "walk_demo": false
   },
   "convert": {
     "filee_dir": "vendor/Filee",
@@ -51,15 +50,15 @@
   },
   "peek_last_ts": 0,
   "feedback": {
-    "repo": "yujakkki/DeskPet",
+    "repo": "",
     "email": ""
   },
   "update": {
     "enabled": true,
     "check_hours": 24,
-    "repo": "yujakkki/DeskPet"
+    "repo": ""
   },
   "scene": {
-    "theme": "moon-01"
+    "theme": "open-01"
   }
 }

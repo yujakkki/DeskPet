@@ -18,7 +18,7 @@ from functools import lru_cache
 from pathlib import Path
 
 from PySide6.QtCore import Qt
-from PySide6.QtGui import QColor, QImage, QPainter, QPixmap
+from PySide6.QtGui import QColor, QIcon, QImage, QPainter, QPixmap
 
 ASSETS = Path(__file__).resolve().parents[2] / "assets" / "sprites"
 SKIN_ROOT = ASSETS.parent / "skins"     # assets/skins/<id>/，默认皮肤仍走 assets/sprites
@@ -74,6 +74,7 @@ def set_skin(name: str) -> None:
     _png.cache_clear()
     frame_pixmap.cache_clear()
     tray_pixmap.cache_clear()
+    tray_icon.cache_clear()
 
 
 def current_skin() -> str:
@@ -199,3 +200,13 @@ def tray_pixmap() -> QPixmap:
     path = skin_dir() / "tray.png"
     pm = QPixmap(str(path)) if path.is_file() else QPixmap()
     return pm if not pm.isNull() else frame_pixmap("idle", 0, BASE_SCALE)
+
+
+@lru_cache(maxsize=4)
+def tray_icon() -> QIcon:
+    """托盘图标：优先多尺寸 tray.ico（16/24/32/48 各自原生），
+    单张 tray.png 被 Qt 缩到 16px 会糊（整只角色缩成一小坨）。"""
+    ico = skin_dir() / "tray.ico"
+    if ico.is_file():
+        return QIcon(str(ico))
+    return QIcon(tray_pixmap())

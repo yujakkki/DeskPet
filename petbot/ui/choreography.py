@@ -96,6 +96,10 @@ class PatchCover(QWidget):
                 if (abs(snap[i + 2] - cr) <= 16 and abs(snap[i + 1] - cg) <= 16
                         and abs(snap[i] - cb) <= 16):
                     self._live = True
+        if not self._live:
+            # 截到的不是桌面海景（被窗口盖住 / 桌面正在重绘），宁可不盖。
+            # 以前这里照旧 show，静态截图里夹着机器人或空白，就是实机看到的白块。
+            return False
         qimg = QImage(img.tobytes("raw", "RGB"), w, h, w * 3,
                       QImage.Format_RGB888).copy()
         self._pm = QPixmap.fromImage(qimg)
@@ -173,9 +177,11 @@ class Choreographer:
                          ))
 
     def _finish(self, done) -> None:
-        self.bot.set_carry(None)
-        self.bot.play("idle", 90)
-        done()
+        def settled():
+            self.bot.play("idle", 90)
+            done()
+        # 图标缩进文件夹的那一下要走完再走人，别拖着它边走边掉。
+        self.bot.set_carry(None, after=settled)
 
     # ---------- tidying: push a stray icon to its column ----------
     def push(self, step, icon, apply_move, done) -> None:
@@ -211,10 +217,12 @@ class Choreographer:
         )
 
     def _settled(self, done) -> None:
-        self._drop_cover()
-        self.bot.set_carry(None)
-        self.bot.play("idle", 80)
-        done()
+        def settled():
+            self._drop_cover()
+            self.bot.play("idle", 80)
+            done()
+        # 缩完再撤补丁：补丁一撤，图标就出现在落点，不能和缩小动画叠在一起。
+        self.bot.set_carry(None, after=settled)
 
     # ---------- target-cell patch ----------
     def _cover_target(self, step) -> None:

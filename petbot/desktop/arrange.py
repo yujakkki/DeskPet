@@ -77,6 +77,7 @@ class TidyStep:
     cell: tuple[int, int]        # target grid cell, top-left in screen px
     target_foot: tuple[int, int]
     size: tuple[int, int] = (76, 77)   # icon box, used to cover the target cell
+    from_cell: tuple[int, int] = (0, 0)  # where it stands now, top-left
 
 
 def _hidden(path: Path) -> bool:
@@ -408,9 +409,48 @@ def plan_tidy(settings: dict, desktop: Path, reserved=()) -> list[TidyStep]:
             foot=it.foot, cell=cell,
             target_foot=(cell[0] + w // 2, cell[1] + max(h, 52)),
             size=(w, h),
+            from_cell=(it.left, it.top),
         ))
 
-    # Walk the result top-to-bottom, left-to-right: the columns fill in order
-    # instead of the bot ping-ponging across the screen.
+    # 先从上到下排，保证同一层内的搬动方向稳定；再按「先腾后放」拆层。
     steps.sort(key=lambda s: (s.cell[1], s.cell[0]))
-    return steps
+    return _order_clear_first(steps)
+
+
+def _order_clear_first(steps: list[TidyStep]) -> list[TidyStep]:
+    """目标格被别人占着的，等那个人搬走再搬（2026-12-09 图三事故）。
+
+    旧实现按目标格从上到下一路搬：最右列的快捷方式目标落在第 2 列第 1 格，
+    而那格还站着启动浮窗，先搬过去就把整列顶下去一格，Explorer 自动重排，
+    计划里剩下的位置全对不上，于是每个图标被反复拿起又放下。
+    """
+    if len(steps) < 2:
+        return steps
+    # 用格子而不是像素做键，避免图标落位差 1~2px 就匹配不上
+    xs = sorted({s.cell[0] for s in steps} | {s.from_cell[0] for s in steps})
+    ys = sorted({s.cell[1] for s in steps} | {s.from_cell[1] for s in steps})
+    px = max(1, min((b - a for a, b in zip(xs, xs[1:])), default=1))
+    py = max(1, min((b - a for a, b in zip(ys, ys[1:])), default=1))
+
+    def key(cell: tuple[int, int]) -> tuple[int, int]:
+        return (round(cell[0] / px), round(cell[1] / py))
+
+    holder = {key(s.from_cell): s for s in steps}
+    blocker: dict[int, TidyStep | None] = {}
+    for s in steps:
+        b = holder.get(key(s.cell))
+        blocker[id(s)] = b if b is not None and b is not s else None
+
+    out: list[TidyStep] = []
+    done: set[int] = set()
+    pending = list(steps)
+    while pending:
+        ready = [s for s in pending
+                 if blocker[id(s)] is None or id(blocker[id(s)]) in done]
+        if not ready:                 # 环形依赖：硬搬第一个打破僵局
+            ready = [pending[0]]
+        for s in ready:
+            done.add(id(s))
+            out.append(s)
+        pending = [s for s in pending if id(s) not in done]
+    return out

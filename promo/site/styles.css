@@ -1,0 +1,742 @@
+/* =====================================================================
+   DeskPet · 产品介绍页（一屏一屏往下走）
+
+   白纸 + 墨字 + 一个沙色重点；大标题用桌宠自己的像素字（Fusion Pixel），
+   正文用系统中文无衬线，只有桌宠本体和标题是像素的。
+   每一屏占满视口，滚轮 / 触控板一次走一屏，中间不停。
+   ===================================================================== */
+
+@font-face {
+  font-family: "Pixel";
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+  src: url("assets/fonts/pixel.woff2") format("woff2");
+}
+
+[data-page-module="deskpet"] {
+  --ink: #17130f;
+  --ink-2: #4a443c;
+  --ink-3: #7a736a;
+  --line: rgba(23, 19, 15, 0.14);
+  --sand: #c9793c;
+  --wood: #8a4620;
+  --cream: #fcf5d7;
+  --font-pixel: "Pixel", "PingFang SC", "Microsoft YaHei", sans-serif;
+  --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC",
+    "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans SC", sans-serif;
+}
+
+html,
+body {
+  margin: 0;
+  height: 100%;
+  background: #ffffff;
+}
+
+html {
+  scroll-snap-type: y mandatory;
+  overscroll-behavior-y: contain;
+}
+
+body {
+  color: #17130f;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC",
+    "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans SC", sans-serif;
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+}
+
+[data-page-module="deskpet"],
+[data-page-module="deskpet"] * {
+  box-sizing: border-box;
+}
+
+::selection {
+  background: #f0d9c0;
+  color: #17130f;
+}
+
+::-webkit-scrollbar {
+  width: 10px;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(23, 19, 15, 0.2);
+}
+
+::-webkit-scrollbar-track {
+  background: #ffffff;
+}
+
+/* ===================== 每屏 ===================== */
+
+.panel {
+  position: relative;
+  height: 100vh;
+  height: 100svh;
+  min-height: 600px;
+  padding: clamp(28px, 5vw, 76px);
+  padding-left: clamp(56px, 7vw, 104px);
+  scroll-snap-align: start;
+  scroll-snap-stop: always;
+  overflow: hidden;
+}
+
+.hero {
+  display: grid;
+  grid-template-columns: minmax(0, 1.04fr) minmax(0, 0.96fr);
+  align-items: center;
+  gap: clamp(24px, 4vw, 64px);
+}
+
+.hero__copy {
+  max-width: 34em;
+  animation: rise 0.9s cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+@keyframes rise {
+  from {
+    opacity: 0;
+    transform: translateY(18px);
+  }
+}
+
+h1 {
+  margin: 0 0 clamp(22px, 3.2vh, 34px);
+  font-family: var(--font-pixel);
+  font-weight: 400;
+  /* 像素字只有落在 12px 网格的整数倍上才不糊：60 = 12 × 5，
+     宽度按「桌面上住了一只」7 字 × 60 = 420px 落在蓝框（35.4vw）里 */
+  font-size: 60px;
+  line-height: 1.26;
+  letter-spacing: 0;
+  color: var(--ink);
+}
+
+.lede {
+  margin: 0 0 clamp(26px, 4vh, 42px);
+  max-width: 25em;
+  font-size: clamp(16px, 1.15vw, 17.5px);
+  line-height: 2;
+  color: var(--ink-2);
+}
+
+.hero__act {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 14px 26px;
+}
+
+.btn {
+  display: inline-flex;
+  align-items: center;
+  padding: 17px 30px;
+  background: var(--ink);
+  color: var(--cream);
+  font-size: 14px;
+  line-height: 1;
+  letter-spacing: 0.1em;
+  text-decoration: none;
+  transition: background 0.3s ease, transform 0.4s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.btn:hover {
+  background: var(--wood);
+  transform: translateY(-2px);
+}
+
+.btn:focus-visible {
+  outline: 2px solid var(--sand);
+  outline-offset: 4px;
+}
+
+.hero__facts {
+  font-size: 12.5px;
+  letter-spacing: 0.08em;
+  color: var(--ink-3);
+}
+
+/* 待机的小机器人：悬浮在右栏，脸朝左（对着文案） */
+.hero__side {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-self: center;
+  gap: clamp(18px, 3vh, 32px);
+  width: 100%;
+}
+
+.hero__pet {
+  --pet-h: clamp(220px, 44svh, 420px);
+  position: relative;
+  margin: 0;
+  padding-bottom: 2px;
+  display: flex;
+  align-items: flex-end;
+  transform: scaleX(-1); /* 素材是右向的侧身，镜像过来才朝左看 */
+}
+
+/* 桌面：文案按红框右移一档；右侧「机器人 + 卡片」整体沉到文案块底边
+   （用户蓝线位置），机器人在卡片正上方居中 */
+@media (min-width: 901px) {
+  .hero__copy {
+    justify-self: start;
+    margin-left: 17.3vw;
+    transform: translate(-40px, 78px); /* 网格居中为基准：左移 40、下移 78（transform 才不受居中分配影响） */
+    width: 35.4vw;
+    max-width: none;
+  }
+
+  /* 标题按蓝框宽度分档，每档都是 12 的整数倍 */
+  h1 {
+    font-size: 36px;
+    margin-bottom: clamp(18px, 2.4vh, 26px);
+  }
+
+  .lede {
+    max-width: none;
+    margin-bottom: clamp(20px, 2.8vh, 30px);
+  }
+
+  .hero__side {
+    align-self: end;
+    /* 900 高时把卡片底边压到文案块底边（706），实测差 122px */
+    margin-bottom: 13.6svh;
+  }
+}
+
+@media (min-width: 1100px) {
+  h1 {
+    font-size: 48px;
+  }
+}
+
+@media (min-width: 1250px) {
+  h1 {
+    font-size: 60px;
+  }
+}
+
+@media (min-width: 1425px) {
+  h1 {
+    font-size: 72px; /* 7 字 × 72 = 504，正好填满蓝框的 35.4vw */
+  }
+}
+
+/* 下载卡片：只有一圈细线，不加投影（和演示窗的层次区分开） */
+.dl {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  width: min(100%, 430px);
+  padding: 16px 18px;
+  border: 1px solid var(--line);
+  background: #fff;
+}
+
+.dl__icon {
+  flex: none;
+  width: 22px;
+  height: 22px;
+  color: var(--ink);
+}
+
+.dl__text {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+}
+
+.dl__text strong {
+  font-size: 15px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  color: var(--ink);
+}
+
+.dl__text span {
+  font-size: 12.5px;
+  letter-spacing: 0.02em;
+  color: var(--ink-3);
+}
+
+.dl__btn {
+  margin-left: auto;
+  flex: none;
+  padding: 10px 14px;
+  border: 1px solid var(--line);
+  background: none;
+  color: var(--ink-3);
+  font: inherit;
+  font-size: 12.5px;
+  letter-spacing: 0.06em;
+  cursor: not-allowed;
+}
+
+/* 悬浮在右栏的落影：光柱下方一片软椭圆，不再画地平线 */
+.hero__pet::before {
+  content: "";
+  position: absolute;
+  left: 50%;
+  bottom: -4px;
+  width: 56%;
+  height: 14px;
+  transform: translateX(-50%);
+  background: radial-gradient(50% 50% at 50% 50%, rgba(23, 19, 15, 0.22), rgba(23, 19, 15, 0) 72%);
+}
+
+.pet {
+  position: relative;
+  display: block;
+  width: auto;
+  height: var(--pet-h);
+  image-rendering: pixelated;
+  animation: pet-bob 3.1s ease-in-out infinite;
+  transform-origin: 50% 100%;
+}
+
+@keyframes pet-bob {
+  0%,
+  100% {
+    transform: translateY(0);
+  }
+  50% {
+    transform: translateY(-5px);
+  }
+}
+
+/* ===================== 演示屏 ===================== */
+
+/* 只有一条像素标题 + 居中放大的画面，标题在上、画面占满剩下的高度 */
+.demo {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: clamp(16px, 3vh, 28px);
+}
+
+.demo__copy {
+  text-align: center;
+}
+
+.demo__copy h2 {
+  margin: 0;
+  font-family: var(--font-pixel);
+  font-weight: 400;
+  /* 12 × 3，同 h1 的网格倍数 */
+  font-size: 36px;
+  line-height: 1.4;
+  color: var(--ink);
+}
+
+/* 宽 = 剩下的高度换算成 16:9；230px 是上下内边距 + 标题 + 间距 */
+.demo__frame {
+  width: min(100%, calc((100svh - 230px) * 16 / 9));
+  aspect-ratio: 16 / 9;
+  background: #fff;
+  box-shadow: 0 34px 64px -36px rgba(23, 19, 15, 0.5);
+}
+
+.demo__frame iframe {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border: 0;
+  background: #ffffff;
+  opacity: 0;
+  transition: opacity 0.45s ease;
+}
+
+.demo__frame iframe.is-ready {
+  opacity: 1;
+}
+
+/* ===================== 外观与壁纸主题 ===================== */
+
+/* 两栏共用同一个画面高度，标题与说明自然对齐（草图的基线） */
+.duo {
+  display: grid;
+  grid-template-columns: auto auto;
+  justify-content: center;
+  align-items: center;
+  gap: clamp(56px, 7vw, 112px);
+  --media-h: clamp(260px, 43svh, 392px);
+}
+
+.pick h2 {
+  margin: 0 0 clamp(16px, 2.4vh, 22px);
+  font-family: var(--font-pixel);
+  font-weight: 400;
+  /* 12 × 3，和演示屏标题同一档 */
+  font-size: 36px;
+  line-height: 1.4;
+  color: var(--ink);
+}
+
+/* 圆角卡片：不描边，只用投影托出边界；图片靠 overflow 裁圆角 */
+.pick__stage {
+  position: relative;
+  border-radius: 16px;
+  background: #fff;
+  box-shadow: 0 26px 54px -30px rgba(23, 19, 15, 0.45);
+  overflow: hidden;
+}
+
+.pick__media {
+  margin: 0;
+  display: grid;
+  place-items: center;
+  overflow: hidden;
+}
+
+.pick--skin .pick__media {
+  height: var(--media-h);
+  aspect-ratio: 1 / 1;
+}
+
+.pick--theme .pick__media {
+  height: var(--media-h);
+  aspect-ratio: 16 / 9;
+}
+
+/* 所有幻灯片叠在同一格，靠透明度切换 */
+.pick__img {
+  grid-area: 1 / 1;
+  opacity: 0;
+  transition: opacity 0.3s ease;
+}
+
+.pick__img.is-on {
+  opacity: 1;
+}
+
+/* 像素图按整数倍放大才不糊：×2（151→302、123→246、145→290） */
+.pick--skin .pick__img {
+  width: auto;
+  height: auto;
+  transform: scale(2);
+  image-rendering: pixelated;
+}
+
+/* 主题卡是真的在跑：海岛是演示页 iframe，月球是循环视频 */
+.pick--theme .pick__img {
+  width: 100%;
+  height: 100%;
+}
+
+.pick--theme .pick__img > iframe,
+.pick--theme .pick__img > video,
+.pick--theme .pick__img > canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border: 0;
+  object-fit: cover;
+  pointer-events: none; /* 卡片只负责展示，拖动留给第四屏 */
+}
+
+.pick__arrow {
+  position: absolute;
+  top: 50%;
+  transform: translateY(-50%);
+  display: grid;
+  place-items: center;
+  width: 54px;
+  height: 70px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--ink);
+  opacity: 0.4;
+  cursor: pointer;
+  transition: opacity 0.25s ease;
+}
+
+.pick__arrow:hover {
+  opacity: 1;
+}
+
+.pick__arrow:focus-visible {
+  outline: 2px solid var(--sand);
+  outline-offset: 3px;
+}
+
+.pick__arrow[data-step="-1"] {
+  left: 2px;
+}
+
+.pick__arrow.is-next {
+  right: 2px;
+}
+
+/* 主题卡上的箭头压在图上，垫一层白晕才看得清 */
+.pick--theme .pick__arrow svg {
+  filter: drop-shadow(0 0 2px rgba(255, 255, 255, 0.95)) drop-shadow(0 0 5px rgba(255, 255, 255, 0.8));
+}
+
+.pick__arrow svg {
+  width: 30px;
+  height: 13px;
+}
+
+.pick__arrow[data-step="-1"] svg {
+  transform: rotate(90deg);
+}
+
+.pick__arrow.is-next svg {
+  transform: rotate(-90deg);
+}
+
+.pick__foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  margin-top: 14px;
+  min-height: 20px;
+}
+
+.pick__name {
+  font-size: 14px;
+  letter-spacing: 0.04em;
+  color: var(--ink-2);
+}
+
+.pick__dots {
+  display: flex;
+  gap: 8px;
+}
+
+.pick__dot {
+  width: 8px;
+  height: 8px;
+  padding: 0;
+  border: 0;
+  background: rgba(23, 19, 15, 0.16);
+  cursor: pointer;
+  transition: background 0.2s ease;
+}
+
+.pick__dot.is-on {
+  background: var(--ink);
+}
+
+.pick__dot:focus-visible {
+  outline: 2px solid var(--sand);
+  outline-offset: 3px;
+}
+
+/* ===================== 页边与索引 ===================== */
+
+.rail {
+  position: fixed;
+  left: clamp(16px, 2.4vw, 34px);
+  top: 50%;
+  z-index: 5;
+  margin: 0;
+  transform: translateY(-50%) rotate(180deg);
+  writing-mode: vertical-rl;
+  font-size: 10px;
+  letter-spacing: 0.3em;
+  text-transform: uppercase;
+  color: var(--ink-3);
+  pointer-events: none;
+  user-select: none;
+}
+
+.dots {
+  position: fixed;
+  left: clamp(16px, 2.4vw, 34px);
+  bottom: clamp(22px, 5vh, 46px);
+  z-index: 5;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 13px;
+  margin: 0;
+  padding: 0;
+}
+
+.dots__dot {
+  position: relative;
+  width: 7px;
+  height: 7px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: rgba(23, 19, 15, 0.18);
+  cursor: pointer;
+  transition: background 0.3s ease, transform 0.5s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.dots__dot::after {
+  content: "";
+  position: absolute;
+  inset: -10px;
+}
+
+.dots__dot:hover {
+  background: rgba(23, 19, 15, 0.45);
+}
+
+.dots__dot.is-active {
+  background: var(--sand);
+  transform: scale(1.55);
+}
+
+.dots__dot:focus-visible {
+  outline: 2px solid var(--sand);
+  outline-offset: 5px;
+}
+
+.chevron {
+  position: fixed;
+  left: 50%;
+  bottom: 20px;
+  z-index: 5;
+  transform: translateX(-50%);
+  color: rgba(23, 19, 15, 0.55);
+  pointer-events: none;
+  transition: opacity 0.6s ease;
+}
+
+.chevron.is-hidden {
+  opacity: 0;
+}
+
+/* 像素箭头：6px 一格，逐行错开一格才是阶梯斜边 */
+.chevron svg {
+  display: block;
+  width: 54px;
+  height: 24px;
+  animation: chev 2.8s ease-in-out infinite;
+}
+
+@keyframes chev {
+  0%,
+  100% {
+    transform: translateY(-2px);
+  }
+  50% {
+    transform: translateY(4px);
+  }
+}
+
+/* ===================== 窄屏 ===================== */
+
+@media (max-width: 1280px) {
+  h1 {
+    font-size: 60px; /* 12 × 5 */
+  }
+}
+
+@media (max-width: 1080px) {
+  .rail {
+    display: none;
+  }
+}
+
+@media (max-width: 900px) {
+  .panel {
+    padding: 22px 22px 22px 50px;
+    padding-left: 50px;
+    min-height: 560px;
+  }
+
+  .hero {
+    grid-template-columns: 1fr;
+    align-content: center;
+    gap: 10px;
+    padding-top: 64px;
+  }
+
+  .hero__copy {
+    max-width: none;
+  }
+
+  h1 {
+    font-size: 48px; /* 12 × 4 */
+    line-height: 1.3;
+  }
+
+  .lede {
+    font-size: 14.5px;
+    line-height: 1.9;
+  }
+
+  .hero__pet {
+    --pet-h: clamp(140px, 24svh, 180px);
+    justify-self: end;
+    margin-top: 6px;
+  }
+
+  .demo {
+    gap: 12px;
+  }
+
+  .demo__copy h2 {
+    font-size: 24px; /* 12 × 2 */
+  }
+
+  .demo__frame {
+    width: min(100%, calc((100svh - 170px) * 16 / 9));
+  }
+
+  .duo {
+    grid-template-columns: 1fr;
+    align-content: center;
+    gap: 24px;
+  }
+
+  .pick h2 {
+    font-size: 24px; /* 12 × 2 */
+    margin-bottom: 12px;
+  }
+
+  /* 竖屏两栏叠起来：画面高度交给宽度（aspect-ratio），别用固定高度 */
+  .pick--skin .pick__media {
+    height: auto;
+    aspect-ratio: 4 / 3;
+  }
+
+  .pick--theme .pick__media {
+    height: auto;
+  }
+
+  /* 手机上画面只有 238px 高，放不下 ×2，退回原尺寸保清晰 */
+  .pick--skin .pick__img {
+    transform: scale(1);
+  }
+
+  .dots {
+    left: 16px;
+    bottom: 22px;
+    gap: 11px;
+  }
+}
+
+@media (max-height: 620px) {
+  .hero__facts {
+    display: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .hero__copy {
+    animation: none;
+  }
+
+  .pet,
+  .chevron svg {
+    animation: none;
+  }
+
+  .btn,
+  .dots__dot {
+    transition: none;
+  }
+}

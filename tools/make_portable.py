@@ -11,6 +11,9 @@ r"""打便携版发布包：deploy/DeskPet-<ver>-portable.zip
     ├─ config\settings.default.json   脱敏默认配置（首启自动复制）
     └─ README.md  LICENSE
 
+同时维护一份解包文件夹 deploy\DeskPet-portable\：zip 直接由它打出，
+内容与 zip 完全一致，供不解压直接检查用。
+
 隐私纪律（脚本强制校验，命中即中止）：
     包内不得出现 .env / config\settings.json / logs\ / state\ / feedback\
 """
@@ -76,6 +79,40 @@ def prepare_env(app: Path):
     )
 
 
+# Qt 瘦身清单：pip 的 PySide6 是全家桶，项目只用 QtCore/QtGui/QtWidgets。
+# 剔除 QML/Quick、Designer、软件 OpenGL、翻译等所有没用到的东西（~150MB）。
+# 平台插件 platforms / styles / imageformats / iconengines 必须保留。
+# 每次打包前幂等执行，删掉后若冒烟测试失败再回查清单。
+STRIP_PYSIDE_DIRS = [
+    "qml", "metatypes", "translations",
+    "plugins/designer", "plugins/qmltooling", "plugins/sqldrivers",
+    "plugins/networkinformation", "plugins/tls", "plugins/vectorimageformats",
+]
+STRIP_PYSIDE_GLOBS = [
+    "*.exe",                      # assistant/designer/linguist/qmllint 等开发工具
+    "Qt6Designer*.dll", "Qt6Qml*.dll", "Qt6Quick*.dll", "Qt6Labs*.dll",
+    "opengl32sw.dll",             # 软件 OpenGL 渲染器，全走 GDI 用不到
+    "Qt6Network.dll",             # 更新检查走 Python 的 urllib，不用 QtNetwork
+]
+
+
+def strip_pyside(app: Path):
+    pyside = app / "python" / "Lib" / "site-packages" / "PySide6"
+    if not pyside.exists():
+        return
+    freed = 0
+    for d in STRIP_PYSIDE_DIRS:
+        p = pyside / d
+        if p.exists():
+            freed += sum(f.stat().st_size for f in p.rglob("*") if f.is_file())
+            shutil.rmtree(p)
+    for pat in STRIP_PYSIDE_GLOBS:
+        for f in pyside.glob(pat):
+            freed += f.stat().st_size
+            f.unlink()
+    print(f"PySide6 瘦身：剔除 {freed / 1_000_000:.0f} MB")
+
+
 def copy_app(app: Path):
     for item in APP_FILES:
         shutil.copy2(ROOT / item, app / item)
@@ -92,6 +129,13 @@ def copy_app(app: Path):
                             ignore=shutil.ignore_patterns("cand-*.png", "__pycache__"))
         else:
             shutil.copytree(src, dst, ignore=shutil.ignore_patterns("__pycache__"))
+    # 文件转换引擎（convert.filee_dir 指向 vendor/Filee，缺它桌宠会报「找不到 Filee」）
+    filee = ROOT / "vendor" / "Filee"
+    if filee.is_dir():
+        shutil.copytree(filee, app / "vendor" / "Filee",
+                        ignore=shutil.ignore_patterns("__pycache__"))
+    else:
+        sys.exit(f"缺少转换引擎：{filee}（便携包必须带 Filee）")
     # 便携版入口：用内嵌 python
     (app / "start.bat").write_text(
         '@echo off\r\ncd /d "%~dp0"\r\n'
@@ -138,10 +182,21 @@ def reset_app(app: Path):
 def main():
     version = read_version()
     print(f"DeskPet v{version}")
-    app = BUILD / "DeskPet"
+    app = DIST / "DeskPet-portable"
+
+    # 旧布局迁移：python 环境从 deploy\.build\DeskPet 移过来（同盘 rename，秒级）
+    old_app = BUILD / "DeskPet"
+    if old_app.exists():
+        old_py = old_app / "python"
+        if old_py.exists() and not (app / "python").exists():
+            app.mkdir(parents=True, exist_ok=True)
+            shutil.move(str(old_py), str(app / "python"))
+        shutil.rmtree(old_app, ignore_errors=True)
+
     reset_app(app)
 
     prepare_env(app)
+    strip_pyside(app)
     copy_app(app)
     privacy_check(app)
 

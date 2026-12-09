@@ -493,7 +493,8 @@ class SceneRunner:
             c = self._moon_cfg()
             self._moon_actors = moonactors.MoonActors(
                 img.size, geo, rover_px=c.rover_px,
-                astro_px=c.astro_px, walk_fps=c.actor_walk_fps)
+                astro_px=c.astro_px, walk_fps=c.actor_walk_fps,
+                astro_area=c.astro_area)
         else:
             self._moon_actors.refresh(geo)
         self._moon_geo_cache = geo

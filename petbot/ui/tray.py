@@ -1,15 +1,15 @@
 """System tray entry point for summon / stop / undo / quit."""
 from __future__ import annotations
 
-from PySide6.QtGui import QAction, QIcon
+from PySide6.QtGui import QAction
 from PySide6.QtWidgets import QMenu, QSystemTrayIcon
 
-from .sprites import tray_pixmap
+from .sprites import tray_icon
 
 
 class TrayController:
     def __init__(self, app, actions: dict[str, callable]):
-        self.tray = QSystemTrayIcon(QIcon(tray_pixmap()), app)
+        self.tray = QSystemTrayIcon(tray_icon(), app)
         self.tray.setToolTip("DeskPet — 桌面清道夫")
         menu = QMenu()
         self._actions: dict[str, QAction] = {}
@@ -38,7 +38,7 @@ class TrayController:
 
     def set_icon(self) -> None:
         """换皮肤后刷新托盘图标。"""
-        self.tray.setIcon(QIcon(tray_pixmap()))
+        self.tray.setIcon(tray_icon())
 
     def hide(self) -> None:
         self.tray.hide()

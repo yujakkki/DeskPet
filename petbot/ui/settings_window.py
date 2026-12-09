@@ -43,6 +43,9 @@ PAPER = "#FCF5D7"     # 纸白：地面 / 反白文字
 GROUND = PAPER
 
 WIN_W, WIN_H = 700, 470
+
+DEFAULT_THEME = "open-01"   # 内置默认主题：海岛
+DEFAULT_SKIN = "saucer"     # 内置默认外形：浮空机器人
 FRAME = 16            # 外框总厚：4px 深描边 + 10px 主木 + 2px 亮线
 PAD = 14              # 框内留白
 TITLE_H = 46
@@ -612,6 +615,34 @@ class PageConvert(QWidget):
             self._owner.set_cfg(("convert", "after_finish"), value)
 
 
+class PxCheck(QAbstractButton):
+    """像素勾选框：双线方框 + 粗阶梯勾（与皮肤卡片勾同款）。
+
+    勾上 = 当前选择写入配置，成为启动默认；取消 = 回到内置默认。
+    """
+
+    def __init__(self, text: str, checked: bool = False):
+        super().__init__()
+        self.setCheckable(True)
+        self.setChecked(checked)
+        self.setCursor(Qt.PointingHandCursor)
+        self._label = text_image(text, DEEP, 12, 2)
+        self.setFixedSize(30 + self._label.width(),
+                          max(28, self._label.height() + 6))
+
+    def paintEvent(self, _e) -> None:
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing, False)
+        y = (self.height() - 22) // 2
+        if self.isChecked():
+            pixel_rect(p, 0, y, 22, 22, [(0, DEEP), (2, WOOD), (3, WOOD)], 4)
+            p.setPen(QPen(QColor(PAPER), 4, Qt.SolidLine, Qt.FlatCap, Qt.MiterJoin))
+            p.drawPolyline([QPoint(5, y + 12), QPoint(9, y + 16), QPoint(16, y + 6)])
+        else:
+            pixel_rect(p, 0, y, 22, 22, [(0, DEEP), (2, WOOD), (3, PAPER)], 4)
+        p.drawImage(30, (self.height() - self._label.height()) // 2, self._label)
+
+
 class SkinCard(QAbstractButton):
     """外形卡片：缩略图 + 名称，选中时木框加粗并画勾。"""
 
@@ -651,6 +682,7 @@ class PageSkin(QWidget):
         super().__init__()
         from petbot.ui import sprites as sp
         self._owner = owner
+        self._cfg = cfg
         cur = cfg.get("bot", {}).get("skin", "saucer")
         v = QVBoxLayout(self)
         v.setContentsMargins(0, 0, 0, 0)
@@ -670,6 +702,11 @@ class PageSkin(QWidget):
         v.addLayout(row)
         v.addSpacing(10)
         v.addWidget(PxLabel("点一下即可换装，素材在 assets/skins/ 下。", WOOD, 12, 1))
+        v.addSpacing(6)
+        self._chk = PxCheck("设为默认", checked=(
+            self._saved_value(("bot", "skin")) == cur))
+        self._chk.toggled.connect(self._toggle_default)
+        v.addWidget(self._chk)
         v.addStretch(1)
 
     def _pick(self, idx: int) -> None:
@@ -678,6 +715,25 @@ class PageSkin(QWidget):
             c.update()
         if self._owner:
             self._owner.set_cfg(("bot", "skin"), self._cards[idx]._id)
+        self._chk.blockSignals(True)
+        self._chk.setChecked(
+            self._saved_value(("bot", "skin")) == self._cards[idx]._id)
+        self._chk.blockSignals(False)
+
+    # ---------- 设为默认 ----------
+    def _saved_value(self, path: tuple):
+        saved = self._owner.saved_cfg() if self._owner else self._cfg
+        node = saved
+        for key in path[:-1]:
+            node = node.get(key, {}) if isinstance(node, dict) else {}
+        return node.get(path[-1]) if isinstance(node, dict) else None
+
+    def _toggle_default(self, checked: bool) -> None:
+        if self._owner is None:
+            return
+        if not checked:            # 取消 = 回到内置默认外形
+            self._owner.set_cfg(("bot", "skin"), DEFAULT_SKIN)
+        self._owner.make_default()
 
 
 class PageWall(QWidget):
@@ -687,6 +743,7 @@ class PageWall(QWidget):
         super().__init__()
         from ..scene import theme as themes
         self._owner = owner
+        self._cfg = cfg
         cur = cfg.get("scene", {}).get("theme", "open-01")
         cur = themes.ALIASES.get(cur, cur)
         v = QVBoxLayout(self)
@@ -713,6 +770,11 @@ class PageWall(QWidget):
         v.addLayout(row)
         v.addSpacing(10)
         v.addWidget(PxLabel("点一下即切换桌面壁纸主题，切换要几秒。", WOOD, 12, 1))
+        v.addSpacing(6)
+        self._chk = PxCheck("设为默认", checked=(
+            self._saved_value(("scene", "theme")) == cur))
+        self._chk.toggled.connect(self._toggle_default)
+        v.addWidget(self._chk)
         v.addStretch(1)
 
     def _pick(self, idx: int) -> None:
@@ -720,6 +782,27 @@ class PageWall(QWidget):
             b.setChecked(i == idx)
         if self._owner:
             self._owner.set_cfg(("scene", "theme"), self._ids[idx])
+        # 勾选状态跟随「盘上保存的主题」：切到没保存过的主题自动取消勾
+        self._chk.blockSignals(True)
+        self._chk.setChecked(
+            self._saved_value(("scene", "theme")) == self._ids[idx])
+        self._chk.blockSignals(False)
+
+    # ---------- 设为默认 ----------
+    def _saved_value(self, path: tuple):
+        """盘上 settings.json 里 path 处的值（预览无 app 时退回传入 cfg）。"""
+        saved = self._owner.saved_cfg() if self._owner else self._cfg
+        node = saved
+        for key in path[:-1]:
+            node = node.get(key, {}) if isinstance(node, dict) else {}
+        return node.get(path[-1]) if isinstance(node, dict) else None
+
+    def _toggle_default(self, checked: bool) -> None:
+        if self._owner is None:
+            return
+        if not checked:            # 取消 = 回到内置默认主题（海岛）
+            self._owner.set_cfg(("scene", "theme"), DEFAULT_THEME)
+        self._owner.make_default()
 
 
 # --------------------------------------------------------------- 主窗
@@ -846,6 +929,19 @@ class SettingsWindow(QWidget):
         if self._app is not None:
             self._app.save_settings_now()
             self._hint.setText("已保存")
+
+    def make_default(self) -> None:
+        """把当前设置整份写盘：当前选择即成为启动默认。"""
+        self._save()
+        self._hint.setText("已设为默认")
+
+    def saved_cfg(self) -> dict:
+        """盘上 settings.json（与内存中的 app.settings 区分）。"""
+        from ..config import CONFIG_PATH
+        try:
+            return json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
+        except Exception:
+            return {}
 
     def pick_folder(self) -> str:
         from PySide6.QtWidgets import QFileDialog

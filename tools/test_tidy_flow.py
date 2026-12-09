@@ -29,8 +29,10 @@ class FakeBot:
     def set_bubble(self, text):
         self.bubble = text
 
-    def set_carry(self, icon):
+    def set_carry(self, icon, after=None):
         self.carry = icon
+        if after:
+            after()
 
     def play(self, state, duration_ms, after=None):
         if after:

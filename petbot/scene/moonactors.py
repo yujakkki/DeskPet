@@ -56,6 +56,39 @@ def _frames(sub: str, prefix: str, px: int = 2) -> list[Image.Image]:
     return fr
 
 
+ASTRO_ANIMS = ("idle", "walk", "run", "jump", "attack", "hit")
+"""宇航员六组动画（2026-12-09 换成美工输出的像素小人，素材在
+`assets/moon/astro/<anim>/`）。走路是常态，其余按类型随机插入。"""
+
+ASTRO_FPS = {"idle": 6.0, "walk": 12.0, "run": 16.0,
+             "jump": 11.0, "attack": 13.0, "hit": 10.0}
+"""每组动画自己的帧率：run 比 walk 快、idle 慢，动作才读得出差别。"""
+
+ASTRO_ACTIONS = ("idle", "run", "jump", "attack", "hit")
+"""走路之外的动作池。用**洗牌袋**抽取：一轮里每个动作各出现一次、
+顺序随机 —— 纯 randint 会在种子路径下连续出同一种（实测 seed 7 连抽
+7 次只有 idle/jump，attack/hit 一次没出），洗牌袋保证每种都看得到。"""
+
+RUN_SPEED_K = 2.3              # 跑步时的移动倍率（用户要求跑起来要更快）
+ASTRO_WAIT = (4.0, 9.0)        # 两段动作之间的走路时长
+ASTRO_SHADOW = (15, 14, 13, 140)   # 脚底接触影（与玉兔号同一档灰度）
+
+
+def _anim_frames(anim: str, px: int = 2) -> list[Image.Image]:
+    """加载 `<anim>/<anim>_XX.png`（导入时已统一画布、脚底对齐）。"""
+    key = ("astro-anim", anim, px)
+    fr = SPRITE_CACHE.get(key)
+    if fr is None:
+        fr = []
+        for p in sorted((mt.MOON_ASSETS / "astro" / anim).glob(f"{anim}_*.png")):
+            im = Image.open(p).convert("RGBA")
+            if px != 1:
+                im = im.resize((im.width * px, im.height * px), Image.NEAREST)
+            fr.append(im)
+        SPRITE_CACHE[key] = fr
+    return fr
+
+
 def _rover_frames(sub: str, px: int = 2) -> list[Image.Image]:
     """按 DIR_NAMES 顺序加载 rover-<方向>.png，返回列表下标 = DIRS 下标。"""
     key = (sub, "dir", px)
@@ -78,6 +111,9 @@ DIRS = ((1, 0), (1, 1), (0, 1), (-1, 1), (-1, 0), (-1, -1), (0, -1), (1, -1))
 
 _ELLIPSE_CACHE: dict[tuple, Image.Image] = {}
 """接触影椭圆按精灵尺寸缓存（八向尺寸 24×51~40×54，逐帧画浪费）。"""
+
+_ASTRO_SHADOW_CACHE: dict[tuple, Image.Image] = {}
+"""宇航员脚底影子按精灵尺寸缓存（六组动画同画布，实际只有一项）。"""
 
 DIR_NAMES = ("e", "se", "s", "sw", "w", "nw", "n", "ne")
 """与 DIRS 一一对应。精灵文件按**方向**命名（rover-e.png …，2026-12-03
@@ -139,18 +175,120 @@ class _Walker:
             self.target = None
 
 
+class _Astro(_Walker):
+    """宇航员：走路是常态，每隔几秒随机插入一个动作（2026-12-09 用户定）。
+
+    动作规则（按类型给不同行为，不是纯摆样子）：
+    - **run**：继续朝目标走，速度 ×`RUN_SPEED_K`，动作结束回走；
+    - **jump**：原地跳（精灵按正弦抬 6×px 物理像素），不位移；
+    - **attack / hit**：原地把整套帧播完再走（攻击当然要停下来）；
+    - **idle**：原地站 1.2~2.6s。
+    一次性动作以「帧走完」为结束条件，不用固定秒数 —— 帧率和帧数
+    改了就自动跟着变，不会出现播一半被掐断。
+    """
+
+    def __init__(self, x, y, speed, anims, rng, walkable, px=2, bounds=None):
+        super().__init__(x, y, speed, anims["walk"], rng, walkable)
+        self.anims = anims
+        self.bounds = bounds
+        # 面向左时整套帧镜像一份（素材只有正面，镜像到 1:1 缓存，
+        # 逐帧 transpose 没必要）
+        self.flipped = {a: [f.transpose(Image.FLIP_LEFT_RIGHT) for f in fr]
+                        for a, fr in anims.items()}
+        self.facing = 1
+        self.px = px
+        self.base_speed = speed
+        self.state = "walk"
+        self.state_t = 0.0
+        self.wait = rng.uniform(*ASTRO_WAIT)
+        self.dur = 0.0
+        self._bag: list[str] = []
+
+    def _pick(self, lw, lh) -> None:
+        """目标只在**活动框内**抽。框外走不过去，抽到外面会在边上打转。"""
+        if self.bounds is None:
+            super()._pick(lw, lh)
+            return
+        x0, y0, x1, y1 = self.bounds
+        for _ in range(80):
+            tx = int(self.rng.uniform(x0, x1))
+            ty = int(self.rng.uniform(y0, y1))
+            if self.walkable(tx, ty):
+                self.target = (tx, ty)
+                return
+        self.target = None
+
+    def _pick_action(self) -> None:
+        if not self._bag:
+            self._bag = list(ASTRO_ACTIONS)
+            self.rng.shuffle(self._bag)
+        pick = self._bag.pop()
+        self.state = pick
+        self.state_t = 0.0
+        self.speed = self.base_speed * RUN_SPEED_K if pick == "run" else self.base_speed
+        self.dur = {"idle": self.rng.uniform(1.2, 2.6),
+                    "run": self.rng.uniform(2.0, 3.5)}.get(pick, 0.0)
+
+    def _to_walk(self) -> None:
+        self.state = "walk"
+        self.state_t = 0.0
+        self.speed = self.base_speed
+        self.wait = self.rng.uniform(*ASTRO_WAIT)
+
+    def step(self, dt, lw, lh) -> None:
+        self.state_t += dt
+        if self.state in ("walk", "run"):
+            super().step(dt, lw, lh)
+            ux = DIRS[self.dir][0]
+            if ux:                       # 竖着走保持上一次朝向
+                self.facing = 1 if ux > 0 else -1
+            if self.state == "walk":
+                self.wait -= dt
+                if self.wait <= 0:
+                    self._pick_action()
+            elif self.state_t >= self.dur:
+                self._to_walk()
+            return
+        if self.state == "idle":
+            if self.state_t >= self.dur:
+                self._to_walk()
+            return
+        # jump / attack / hit：整套帧播完才动
+        if self.state_t * ASTRO_FPS[self.state] >= len(self.anims[self.state]):
+            self._to_walk()
+
+    def current(self) -> tuple[Image.Image, int]:
+        """(当前帧, 竖直偏移物理像素)。跳跃在动作前半程抬到最高再落回。"""
+        frames = (self.flipped if self.facing < 0 else self.anims)[self.state]
+        f = int(self.state_t * ASTRO_FPS[self.state])
+        if self.state in ("walk", "run", "idle"):
+            f %= len(frames)
+        else:
+            f = min(f, len(frames) - 1)
+        hop = 0
+        if self.state == "jump":
+            p = min(1.0, (f + 1) / len(frames))
+            hop = -int(6 * self.px * math.sin(math.pi * p))
+        return frames[f], hop
+
+
 class MoonActors:
     """玉兔号 + 宇航员。接口：refresh(craters) / step(dt) / draw(img)。"""
 
     def __init__(self, size: tuple[int, int],
                  craters: list[tuple[float, float, float, float]],
                  seed: int = 7, rover_px: int = 2,
-                 astro_px: int = 2, walk_fps: float = 12.0):
+                 astro_px: int = 2, walk_fps: float = 12.0,
+                 astro_area: tuple = (0.0, 0.0, 1.0, 1.0)):
         self.size = size
         self.seed = seed
         self.rover_px = rover_px
         self.astro_px = astro_px
         self.walk_fps = walk_fps
+        # 活动框：比例 → 逻辑像素（2026-12-09 用户桌面蓝框）
+        W, H = size
+        self._astro_box = (astro_area[0] * W, astro_area[1] * H,
+                           astro_area[2] * W, astro_area[3] * H)
         self._prev_boxes: dict[str, tuple[int, int, int, int]] = {}
         self._evicted: list[tuple[float, float, float]] = []
         self.rover = None
@@ -298,31 +436,57 @@ class MoonActors:
                 return px, py
         return None
 
+    def _in_box(self, x: float, y: float) -> bool:
+        x0, y0, x1, y1 = self._astro_box
+        return x0 <= x <= x1 and y0 <= y <= y1
+
+    def _plain_in_box(self) -> tuple[float, float]:
+        """活动框内离框心最近的可走点（出生点/越界自救都用它）。"""
+        x0, y0, x1, y1 = self._astro_box
+        cx, cy = (x0 + x1) / 2, (y0 + y1) / 2
+        best, bd = (cx, cy), 1e18
+        gh, gw = self._reach.shape
+        for gy in range(gh):
+            if not (y0 <= gy * COARSE + COARSE / 2 <= y1):
+                continue
+            for gx in range(gw):
+                if not self._reach[gy, gx]:
+                    continue
+                px, py = gx * COARSE + COARSE / 2, gy * COARSE + COARSE / 2
+                if not (x0 <= px <= x1):
+                    continue
+                if not self._ok(px, py, 6):   # 与 a_ok 同口径：贴坑沿会卡死
+                    continue
+                d = (px - cx) ** 2 + (py - cy) ** 2
+                if d < bd:
+                    bd, best = d, (px, py)
+        return best
+
     def refresh(self, craters, first: bool = False) -> None:
         self._build(craters)
         rng = self.rng
         if first:
-            ox, oy = self._widest_plain()
-            a_ok = (lambda x, y: self._ok(x, y, 6))
+            bx0, by0, bx1, by1 = self._astro_box
+
+            def a_ok(x, y):
+                return (bx0 <= x <= bx1 and by0 <= y <= by1
+                        and self._ok(x, y, 6))
             # 玉兔号已删（2026-12-04 用户要求）：不再生成小车，车辙/扬尘
             # 随之消失。 rover 代码路径与素材全部保留，要加回来只需在此
             # 重建 _Walker（出生点 = 最宽平地中心）。
-            # 宇航员出生在最宽平地中心旁
-            ax, ay = ox + 34, oy
-            for ang in range(0, 360, 30):
-                tx = ox + math.cos(math.radians(ang)) * 38
-                ty = oy + math.sin(math.radians(ang)) * 30
-                if self._ok(tx, ty):
-                    ax, ay = tx, ty
-                    break
-            else:
-                ax, ay = self._nearest_plain(ox + 40, oy)
-            self.astro = _Walker(ax, ay, 3.5, _frames("astro", "astro",
-                                                      self.astro_px), rng,
-                                 a_ok)
+            # 宇航员出生在**活动框内**离框心最近的可走点
+            ax, ay = self._plain_in_box()
+            anims = {a: _anim_frames(a, self.astro_px) for a in ASTRO_ANIMS}
+            self.astro = _Astro(ax, ay, 3.5, anims, rng, a_ok,
+                                self.astro_px, self._astro_box)
             return
         # 图标变了：只把被新坑盖住的实体挪到最近平原，其余保持原位
-        for w in (self.rover, self.astro):
+        if self.astro is not None and not (
+                self._in_box(self.astro.x, self.astro.y)
+                and self._ok(self.astro.x, self.astro.y)):
+            self.astro.x, self.astro.y = self._plain_in_box()
+            self.astro.target = None
+        for w in (self.rover,):
             if w is not None and not self._ok(w.x, w.y):
                 w.x, w.y = self._nearest_plain(w.x, w.y)
                 w.target = None
@@ -386,7 +550,7 @@ class MoonActors:
         旧的 ±5px 固定轮距是 18px 小车时代的值，×2 车下与车轮对不上
         （2026-12-04 用户指出）。段长 >12px（转向/换目标）断开。
         """
-        if not self.tracks:
+        if not self.tracks or self.rover is None:
             return
         d = ImageDraw.Draw(img)
         k = WHEEL_K_ART * self.rover_px
@@ -447,11 +611,23 @@ class MoonActors:
 
     def draw_astro(self, img: Image.Image, block: int,
                    ox: int = 0, oy: int = 0) -> None:
-        walk = int(self._walk_t * self.walk_fps) % len(self.astro.sprites)
-        # 每 7s 一次低重力小跳（跳起抬高 5px，落地才继续走）
-        ph = self._walk_t % 7.0
-        hop = -int(5 * block * math.sin(math.pi * ph / 0.45)) if ph < 0.45 else 0
-        self._paste(img, self.astro, self.astro.sprites[walk], hop, block, ox, oy)
+        spr, hop = self.astro.current()
+        # 脚底接触影：锚在脚点、**不随跳跃抬起** —— 跳起来时影子留在地上
+        # 才有离地感（2026-12-09 用户要「脚底下有阴影」）
+        key = spr.size
+        ell = _ASTRO_SHADOW_CACHE.get(key)
+        if ell is None:
+            rx = max(5, int(spr.width * 0.20))
+            ry = max(2, int(spr.height * 0.045))
+            ew, eh = rx * 2, ry * 2
+            ell = Image.new("RGBA", (ew, eh), (0, 0, 0, 0))
+            ImageDraw.Draw(ell).ellipse((0, 0, ew - 1, eh - 1),
+                                        fill=ASTRO_SHADOW)
+            _ASTRO_SHADOW_CACHE[key] = ell
+        fx = int(self.astro.x * block) - ox
+        fy = int(self.astro.y * block) - oy
+        img.paste(ell, (fx - ell.width // 2, fy - ell.height // 2 + 1), ell)
+        self._paste(img, self.astro, spr, hop, block, ox, oy)
 
     def draw_into(self, img: Image.Image, block: int,
                   ox: int = 0, oy: int = 0) -> None:
@@ -462,11 +638,11 @@ class MoonActors:
         正式管线的图层顺序见 controller._moon_render（石头/舱在车之下），
         这里是自足的完整绘制（车辙 → 车 → 宇航员），供预览工具用。
         """
-        if self.rover is None:
-            return
-        self.draw_tracks(img, block, ox, oy)
-        self.draw_rover(img, block, ox, oy)
-        self.draw_astro(img, block, ox, oy)
+        if self.rover is not None:
+            self.draw_tracks(img, block, ox, oy)
+            self.draw_rover(img, block, ox, oy)
+        if self.astro is not None:
+            self.draw_astro(img, block, ox, oy)
 
     def boxes(self, block: int) -> list[tuple[int, int, int, int]]:
         """物理像素脏区：本帧与上一帧的**并集**（移动的东西必须旧框∪新框）。
@@ -484,8 +660,8 @@ class MoonActors:
             specs.append((self.rover, "r",
                           self.rover.sprites[self.rover.dir % len(self.rover.sprites)]))
         if self.astro is not None:
-            walk = int(self._walk_t * self.walk_fps) % len(self.astro.sprites)
-            specs.append((self.astro, "a", self.astro.sprites[walk]))
+            spr, _hop = self.astro.current()
+            specs.append((self.astro, "a", spr))
         for w, name, spr in specs:
             cur = self.footprint(w, spr, block)
             # 车辙线在脚位 ±轮距，框底必须盖住，否则新车辙
