@@ -1,6 +1,9 @@
 # DeskPet — 桌面清道夫
 
 > 一只住在桌面角落的像素机器人：把图标按类型归位、把文件拖过去原地换格式，再给桌面铺一片跟着图标生长的像素壁纸。
+## 快速开始
+
+**普通用户**：到 [Releases](../../releases/latest) 下载 `DeskPet-1.1.zip`，**解压到任意目录，双击 `start.bat`**。包内自带 Python 运行时，不用装任何东西。
 
 `Python 3.10+` · `PySide6 / Qt 6` · `Win32 API（ctypes 直调）` · `Windows 10 / 11 64 位`
 
@@ -28,16 +31,6 @@
 | ![牛仔待机](promo/gifs/idle-cowboy.gif) | ![牛仔系列帧](promo/gifs/idle-cowboy-strip.png) |
 | ![浮空机器人待机](promo/gifs/idle-saucer.gif) | ![浮空机器人系列帧](promo/gifs/idle-saucer-strip.png) |
 
-## 快速开始
-
-**普通用户**：到 [Releases](../../releases/latest) 下载 `DeskPet-x.y.z-portable.zip`，**解压到任意目录，双击 `start.bat`**。包内自带 Python 运行时，不用装任何东西。
-
-```
-git clone <本仓库>
-cd DeskPet
-setup.bat      建 .venv 并安装依赖
-start.bat      启动（调试用 start-debug.bat，带控制台）
-```
 
 **文件转换**依赖 `vendor\Filee\` 里的 `filee-cli.exe`（第三方引擎 [Filee](https://filee.sh)，体积大、授权独立，不随源码分发）：到 Filee 发布页下载便携版，解压为 `vendor\Filee\` 即可。没有它其余功能照常，仅「拖文件转格式」不可用；便携版已内置。
 
@@ -122,7 +115,7 @@ DeskPet\
 
 ## 已知限制
 
-- 图标坐标靠读 Explorer 的 `SysListView32`，读不到时降级为「剧场模式」：照常搬文件，机器人走固定点。
+- 壁纸开着可能会导致打lol掉帧，建议游戏前关闭。
 - `LVM_SETITEMPOSITION` 落到已被占用的格子会让 Explorer 对调图标，所以先把图标挪进空白暂存格，目标格腾空后再落位。
 - 每写一次位置 Explorer 会重绘整片图标区，整批写入包在 `WM_SETREDRAW(0/1)` 里，最后只重绘一次。
 - 混合刷新率双屏下动画用固定 16ms tick，不受刷新率影响。
