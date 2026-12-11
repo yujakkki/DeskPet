@@ -48,8 +48,8 @@ from dataclasses import dataclass
 from PIL import Image
 
 from .win32defs import (
-    GWL_EXSTYLE, GWL_STYLE, SWP_NOACTIVATE, SWP_SHOWWINDOW, WS_CHILD, WS_VISIBLE,
-    kernel32, user32,
+    GWL_EXSTYLE, GWL_STYLE, HWND_BOTTOM, SWP_NOACTIVATE, SWP_SHOWWINDOW,
+    WS_CHILD, WS_VISIBLE, kernel32, user32,
 )
 from .window_host import (
     DesktopHostUnavailable, children_in_z_order, class_name, ensure_wallpaper_host,
@@ -101,9 +101,10 @@ WS_EX_LAYERED = 0x00080000
 WS_EX_NOACTIVATE = 0x08000000
 WS_EX_TOOLWINDOW = 0x00000080
 WS_CLIPSIBLINGS = 0x04000000
-"""普通子窗口必须带它。缺了以后 WM_PAINT 的整屏 BitBlt 会画到邻居
-DefView 上，把图标盖掉（2026-12-11 Win10 实测：图标只在鼠标扫过、
-Explorer 重绘时闪一下）。分层窗口走 DWM 合成，不受这条影响。"""
+"""普通子窗口必须带它，否则 WM_PAINT 的整屏 BitBlt 会画到邻居窗口上。
+但只加它还不够：经典桌面的 DefView 是不透明背景，挂在 host 下会被整块
+裁掉（2026-12-11 实测：海景彻底消失），必须挂进 DefView 内部、插到
+SysListView32 下方，让图标层成为唯一需要裁剪的兄弟窗口。"""
 LWA_ALPHA = 0x02
 WM_PAINT = 0x000F
 WM_ERASEBKGND = 0x0014
@@ -256,13 +257,23 @@ class WallpaperLayer:
 
         left, top, right, bottom = self.screen_rect
         w, h = right - left, bottom - top
-        # 必须挂到 layers.host，不是 layers.progman：Win10 Classic 桌面上
-        # DefView 可能在一个顶层 WorkerW 下，host 才是它的直接父窗口。
-        x, y = screen_to_client(layers.host, left, top)
 
-        # 分层只对 Raised 桌面（宿主无重定向表面）是必需的。经典桌面的宿主
-        # 有重定向表面，普通子窗口就能上屏；再加 WS_EX_LAYERED 会被 DWM
-        # 当成独立合成层，压到非分层的图标层上面（2026-12-11 用户截图）。
+        # Raised：DefView 是分层透明层，挂 host、插到 DefView 下方即可。
+        # Classic：DefView 的客户区是不透明背景，挂在 host 下会被它整块
+        # 盖死（加 WS_CLIPSIBLINGS 后直接裁成零像素）。必须挂进 DefView
+        # 内部、插到 SysListView32（图标）下方：子窗口画在父窗口背景之上，
+        # 海景可见；图标层在上，WS_CLIPSIBLINGS 只裁掉重叠的图标区域。
+        if layers.raised:
+            parent = layers.host
+            insert_after = layers.defview
+        else:
+            parent = layers.defview
+            insert_after = layers.listview or HWND_BOTTOM
+        x, y = screen_to_client(parent, left, top)
+
+        # 分层只对 Raised 桌面（宿主无重定向表面）是必需的。经典桌面用
+        # 普通子窗口；再加 WS_EX_LAYERED 会被 DWM 当成独立合成层，压到
+        # 非分层的图标层上面（2026-12-11 用户截图）。
         self._layered = layers.raised
         ex = WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW
         if self._layered:
@@ -272,7 +283,7 @@ class WallpaperLayer:
             style |= WS_CLIPSIBLINGS
         hwnd = user32.CreateWindowExW(
             ex, CLASS_NAME, "SeaPet", style,
-            x, y, w, h, layers.host, None, _hinst, None,
+            x, y, w, h, parent, None, _hinst, None,
         )
         if not hwnd:
             self._error = f"CreateWindowEx 失败 err={ctypes.get_last_error()}"
@@ -282,18 +293,23 @@ class WallpaperLayer:
         self.hwnd = hwnd
         _instances[hwnd] = self
 
-        user32.SetWindowPos(hwnd, layers.insert_after, x, y, w, h,
+        user32.SetWindowPos(hwnd, insert_after, x, y, w, h,
                             SWP_NOACTIVATE | SWP_SHOWWINDOW)
         if self._layered:
             # 255 = 完全不透明。分层标志本身就是上屏的前提，透明度只是副产品。
             user32.SetLayeredWindowAttributes(hwnd, 0, 255, LWA_ALPHA)
         self._init_surface(w, h)
         self.generation += 1
+        insert_name = "BOTTOM" if insert_after == HWND_BOTTOM else class_name(insert_after)
+        dv_ex = int(user32.GetWindowLongPtrW(layers.defview, GWL_EXSTYLE))
+        lv_ex = (int(user32.GetWindowLongPtrW(layers.listview, GWL_EXSTYLE))
+                 if layers.listview else 0)
         self._say(f"create hwnd=0x{hwnd:X} 屏幕矩形={self.screen_rect} "
-                  f"本地=({x},{y},{x + w},{y + h}) host=0x{layers.host:X}"
-                  f"({class_name(layers.host)}) layered={int(self._layered)} "
+                  f"本地=({x},{y},{x + w},{y + h}) parent=0x{parent:X}"
+                  f"({class_name(parent)}) insert=0x{insert_after:X}"
+                  f"({insert_name}) layered={int(self._layered)} "
                   f"raised={int(layers.raised)} wallpaper=0x{layers.wallpaper:X} "
-                  f"z 已插到 defview 之后")
+                  f"defview_ex=0x{dv_ex:X} listview_ex=0x{lv_ex:X}")
         return True
 
     def close(self) -> None:
@@ -481,37 +497,45 @@ class WallpaperLayer:
             return False, f"找不到桌面宿主：{exc}"
 
         parent = user32.GetParent(self.hwnd)
-        if parent != layers.host:
+        target = layers.host if layers.raised else layers.defview
+        if parent != target:
             return False, (
                 f"父窗口变了：0x{(parent or 0):X}"
                 f"({class_name(parent) if parent else '-'}) → 应为 "
-                f"0x{layers.host:X}({class_name(layers.host)})"
+                f"0x{target:X}({class_name(target)})"
             )
 
-        kids = children_in_z_order(layers.host)
+        kids = children_in_z_order(target)
         try:
             mine = kids.index(self.hwnd)
-            dev = kids.index(layers.defview)
         except ValueError:
             return False, "不在宿主的子窗口列表里"
-        if mine < dev:
-            return False, f"跑到图标层上面了（z={mine} < defview z={dev}）"
 
-        # Raised Desktop 的成败就在这一条：必须在 WorkerW（系统壁纸层）之上、
-        # DefView（图标层）之下。插到 WorkerW 后面会被壁纸整块盖死。
         if layers.raised:
+            try:
+                dev = kids.index(layers.defview)
+            except ValueError:
+                return False, "图标层不在宿主的子窗口列表里"
+            if mine < dev:
+                return False, f"跑到图标层上面了（z={mine} < defview z={dev}）"
+            # Raised Desktop 的成败就在这一条：必须在 WorkerW（系统壁纸层）之上、
+            # DefView（图标层）之下。插到 WorkerW 后面会被壁纸整块盖死。
             worker = find_child(parent, WORKERW_CLASS)
             if not worker:
                 return False, "Raised Desktop 缺少承载壁纸的 WorkerW（画面会被 Progman 盖住）"
             wz = kids.index(worker) if worker in kids else -1
             if wz >= 0 and mine > wz:
                 return False, f"被系统壁纸层盖住了（z={mine} > workerw z={wz}）"
+        elif layers.listview and layers.listview in kids:
+            lv = kids.index(layers.listview)
+            if mine < lv:
+                return False, f"跑到图标层上面了（z={mine} < listview z={lv}）"
 
         rect = window_rect(self.hwnd)
         want = self.screen_rect
         if any(abs(a - b) > 1 for a, b in zip(rect, want)):
             return False, f"矩形偏移 {rect} ≠ {want}"
-        return True, f"ok z={mine} (defview z={dev}) rect={rect}"
+        return True, f"ok z={mine} (parent={class_name(parent)}) rect={rect}"
 
     def repair(self) -> bool:
         ok, reason = self.verify()
@@ -531,15 +555,21 @@ class WallpaperLayer:
             ensure_wallpaper_host(layers, self._log)
             layers = find_desktop_layers()
         left, top, right, bottom = self.screen_rect
+        if layers.raised:
+            parent_target = layers.host
+            insert_after = layers.defview
+        else:
+            parent_target = layers.defview
+            insert_after = layers.listview or HWND_BOTTOM
         parent = user32.GetParent(self.hwnd)
-        if parent != layers.host:
+        if parent != parent_target:
             # verify 里父窗口不对时只会报错；这里必须真正换回来，否则永远修不好。
-            if not user32.SetParent(self.hwnd, layers.host):
+            if not user32.SetParent(self.hwnd, parent_target):
                 return False
-            self._say(f"repair 换父窗口 0x{(parent or 0):X} → 0x{layers.host:X}")
-        x, y = screen_to_client(layers.host, left, top)
+            self._say(f"repair 换父窗口 0x{(parent or 0):X} → 0x{parent_target:X}")
+        x, y = screen_to_client(parent_target, left, top)
         ok = bool(user32.SetWindowPos(
-            self.hwnd, layers.insert_after, x, y, right - left, bottom - top,
+            self.hwnd, insert_after, x, y, right - left, bottom - top,
             SWP_NOACTIVATE | SWP_SHOWWINDOW,
         ))
         if ok:
@@ -557,7 +587,9 @@ class WallpaperLayer:
             if self.hwnd in kids:
                 z = kids.index(self.hwnd)
             try:
-                dev = kids.index(find_desktop_layers().defview)
+                d = find_desktop_layers()
+                ref = d.defview if d.raised else d.listview
+                dev = kids.index(ref)
             except (ValueError, DesktopHostUnavailable):
                 dev = -1
             rect = window_rect(self.hwnd)

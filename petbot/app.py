@@ -164,17 +164,23 @@ class DeskPetApp:
     def check_updates(self, manual: bool = False) -> None:
         """后台查 GitHub Releases；结果走信号回主线程。"""
         if self._update_busy:
+            if manual:
+                self.bot.set_bubble("正在检查更新…")
             return
         if not update_repo(self.settings):
             if manual:
                 self.bot.set_bubble("还没配置仓库")
             return
         self._update_busy = True
+        if manual:
+            self.tray.set_label("update", "检查更新中…")
 
         def work():
             info = None
             try:
                 info = check_update(self.settings)
+            except Exception as exc:      # 网络错误一律当没更新，但必须回主线程收尾
+                print(f"[DeskPet] 更新检查失败：{exc}")
             finally:
                 self._update_busy = False
             self._update_bridge.done.emit(info, manual)

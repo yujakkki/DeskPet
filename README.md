@@ -3,7 +3,7 @@
 > 一只住在桌面角落的像素机器人：把图标按类型归位、把文件拖过去原地换格式，再给桌面铺一片跟着图标生长的像素壁纸。
 ## 快速开始
 
-**普通用户**：到 [Releases](../../releases/latest) 下载 `DeskPet-1.2.2.zip`，**解压到任意目录，双击 `start.bat`**。包内自带 Python 运行时，不用装任何东西。
+**普通用户**：到 [Releases](../../releases/latest) 下载 `DeskPet-1.2.3.zip`，**解压到任意目录，双击 `start.bat`**。包内自带 Python 运行时，不用装任何东西。
 
 `Python 3.10+` · `PySide6 / Qt 6` · `Win32 API（ctypes 直调）` · `Windows 10 / 11 64 位`
 
