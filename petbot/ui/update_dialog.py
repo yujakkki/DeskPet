@@ -25,35 +25,49 @@ TEXT_TOP = FRAME + TITLE_H + PAD + 10
 
 
 class UpdateDialog(QDialog):
-    """`exec()` 后读 `restart`：True = 用户选了现在重启。"""
+    """`exec()` 后读对应标志：
 
-    def __init__(self, version: str, parent=None):
+    - `mode="restart"`：`restart=True` 表示用户选了现在重启。
+    - `mode="download"`：`download=True` 表示用户选了现在下载。
+    """
+
+    def __init__(self, version: str, mode: str = "restart", parent=None):
         super().__init__(parent)
         self.setWindowFlags(Qt.FramelessWindowHint | Qt.Dialog)
         self.setAttribute(Qt.WA_TranslucentBackground, True)
         self.setFixedSize(WIN_W, WIN_H)
         self._drag: QPoint | None = None
+        self._mode = mode
         self.restart = False
+        self.download = False
 
-        self._line1 = PxLabel(f"新版 {version} 已装好", DEEP, G_BODY, S_BODY)
+        if mode == "download":
+            line1, line2, line3 = (f"发现新版本 {version}", "要现在下载吗？",
+                                   "下载完会问你是否重启")
+            go_text = "下载"
+        else:
+            line1, line2, line3 = ("新版 %s 已装好" % version, "重启后生效",
+                                   "被替换的旧文件留在 state/update/ 下")
+            go_text = "现在重启"
+
+        self._line1 = PxLabel(line1, DEEP, G_BODY, S_BODY)
         self._line1.move(INNER_X, TEXT_TOP)
         self._line1.setParent(self)
 
-        self._line2 = PxLabel("重启后生效", WOOD, G_BODY, S_BODY)
+        self._line2 = PxLabel(line2, WOOD, G_BODY, S_BODY)
         self._line2.move(INNER_X, TEXT_TOP + 46)
         self._line2.setParent(self)
 
-        self._line3 = PxLabel("被替换的旧文件留在 state/update/ 下",
-                              WOOD, 12, 1)
+        self._line3 = PxLabel(line3, WOOD, 12, 1)
         self._line3.move(INNER_X, TEXT_TOP + 92)
         self._line3.setParent(self)
 
         by = WIN_H - FRAME - PAD - 46
-        self._go = PixelButton("现在重启", fill=True)
+        self._go = PixelButton(go_text, fill=True)
         self._go.setFixedSize(150, 44)
         self._go.move(INNER_X, by)
         self._go.setParent(self)
-        self._go.clicked.connect(self._on_restart)
+        self._go.clicked.connect(self._on_go)
 
         self._later = PixelButton("稍后")
         self._later.setFixedSize(110, 44)
@@ -61,8 +75,11 @@ class UpdateDialog(QDialog):
         self._later.setParent(self)
         self._later.clicked.connect(self.reject)
 
-    def _on_restart(self) -> None:
-        self.restart = True
+    def _on_go(self) -> None:
+        if self._mode == "download":
+            self.download = True
+        else:
+            self.restart = True
         self.accept()
 
     # ------------------------------------------------------------ 窗口
@@ -112,6 +129,13 @@ def ask_restart(version: str) -> bool:
     return bool(dlg.restart)
 
 
+def ask_download(version: str) -> bool:
+    """发现新版本时弹窗；True = 现在下载。"""
+    dlg = UpdateDialog(version, mode="download")
+    dlg.exec()
+    return bool(dlg.download)
+
+
 def main() -> None:
     import sys
     from pathlib import Path
@@ -121,9 +145,10 @@ def main() -> None:
 
     app = QApplication(sys.argv)
     version = next((a for a in sys.argv[1:] if not a.startswith("-")), "1.2")
+    mode = "download" if "--download" in sys.argv else "restart"
     if "--shot" in sys.argv:
         out = Path(sys.argv[sys.argv.index("--shot") + 1])
-        dlg = UpdateDialog(version)
+        dlg = UpdateDialog(version, mode=mode)
         dlg.show()
 
         def snap():
@@ -134,7 +159,7 @@ def main() -> None:
         app.exec()
         print(f"截图已存 {out}")
         return
-    dlg = UpdateDialog(version)
+    dlg = UpdateDialog(version, mode=mode)
     dlg.show()
     app.exec()
 

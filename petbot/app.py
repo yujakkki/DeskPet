@@ -187,9 +187,15 @@ class DeskPetApp:
         if info:
             self._update_info = info
             tag = info.version
+            self.tray.set_label("update", f"下载新版本 {tag}")
+            if manual:
+                # 手动检查时直接给下载选项；自动检查只冒泡，不弹窗打断。
+                from .ui.update_dialog import ask_download
+                if ask_download(tag):
+                    self.open_update()
+                return
             self.bot.set_bubble(f"有新版本 {tag}")
             self.bot.play("peek", 2200)
-            self.tray.set_label("update", f"下载新版本 {tag}")
             return
         if manual:
             self.bot.set_bubble("已经是最新")

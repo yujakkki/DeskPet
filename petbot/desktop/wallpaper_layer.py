@@ -100,6 +100,10 @@ user32.ReleaseDC.argtypes = [wintypes.HWND, wintypes.HDC]
 WS_EX_LAYERED = 0x00080000
 WS_EX_NOACTIVATE = 0x08000000
 WS_EX_TOOLWINDOW = 0x00000080
+WS_CLIPSIBLINGS = 0x04000000
+"""普通子窗口必须带它。缺了以后 WM_PAINT 的整屏 BitBlt 会画到邻居
+DefView 上，把图标盖掉（2026-12-11 Win10 实测：图标只在鼠标扫过、
+Explorer 重绘时闪一下）。分层窗口走 DWM 合成，不受这条影响。"""
 LWA_ALPHA = 0x02
 WM_PAINT = 0x000F
 WM_ERASEBKGND = 0x0014
@@ -263,8 +267,11 @@ class WallpaperLayer:
         ex = WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW
         if self._layered:
             ex |= WS_EX_LAYERED
+        style = WS_CHILD | WS_VISIBLE
+        if not self._layered:
+            style |= WS_CLIPSIBLINGS
         hwnd = user32.CreateWindowExW(
-            ex, CLASS_NAME, "SeaPet", WS_CHILD | WS_VISIBLE,
+            ex, CLASS_NAME, "SeaPet", style,
             x, y, w, h, layers.host, None, _hinst, None,
         )
         if not hwnd:
