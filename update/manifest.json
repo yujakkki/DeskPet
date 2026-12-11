@@ -1,8 +1,8 @@
 {
-  "version": "1.2.3",
+  "version": "1.2.4",
   "released": "2026-12-11",
-  "notes": "修复 Win10 经典桌面海景被裁掉：挂进 DefView、插到图标层下方；修复手动检查更新无反馈",
-  "page": "https://github.com/yujakkki/DeskPet/releases/tag/v1.2.3",
+  "notes": "修复 150%/4K 高分屏坐标错位（桌宠、整理、补丁）；Classic 桌面改用独立壁纸 WorkerW，海景与图标同时正常；检查更新增加进行中/已是最新反馈",
+  "page": "https://github.com/yujakkki/DeskPet/releases/tag/v1.2.4",
   "pan": "https://pan.quark.cn/s/50e9ee2644c9?pwd=PKvk",
   "mirrors": [
     "https://ghfast.top/",
@@ -11,17 +11,17 @@
   "packs": [
     {
       "kind": "delta",
-      "base": "1.2.2",
-      "url": "https://github.com/yujakkki/DeskPet/releases/download/v1.2.3/DeskPet-1.2.3-delta.zip",
-      "size": 21984,
-      "sha256": "eacce2ba3e997c23b2e5d0b49333e0913e7be2c897b3c4ed814ecd339ebcb579",
+      "base": "1.2.3",
+      "url": "https://github.com/yujakkki/DeskPet/releases/download/v1.2.4/DeskPet-1.2.4-delta.zip",
+      "size": 46564,
+      "sha256": "457ab4972e33c50b8391651bbb5705662008015380cf7f23bd9daf636990a6f2",
       "deletes": []
     },
     {
       "kind": "code",
-      "url": "https://github.com/yujakkki/DeskPet/releases/download/v1.2.3/DeskPet-1.2.3-code.zip",
-      "size": 20596548,
-      "sha256": "e28fbe5e005fc7b2cee55bb02b8c61caca051cc6d58031dcc7e70c98d1e5d70d"
+      "url": "https://github.com/yujakkki/DeskPet/releases/download/v1.2.4/DeskPet-1.2.4-code.zip",
+      "size": 20598841,
+      "sha256": "00ff09b9e587d879f22d93529ffb8524ac8c6346fc181b22578c634ef9d14765"
     }
   ]
 }
