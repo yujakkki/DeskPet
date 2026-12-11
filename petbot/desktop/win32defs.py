@@ -350,12 +350,11 @@ def query_notification_state() -> int:
 def is_fullscreen_active() -> bool:
     """有全屏应用在跑（游戏 / 视频 / 演示）→ 场景和桌宠都该停。
 
-    两条判据并联：系统状态机（QUNS）是主判据，前台窗口铺满屏幕是兜底。
-    2026-11-29 实测：无边框全屏窗口两拍内两者都命中；最大化窗口两者都不命中，
-    所以不会把「最大化浏览器」误判成全屏。
+    2026-12-10 起只认「前台窗口真的铺满某块屏」：有机器在没有任何全屏应用时
+    `SHQueryUserNotificationState` 也返回全屏状态，场景会永久停帧。
+    真正的独占/无边框全屏、F11 视频、PPT 放映，前台窗口都会铺满屏幕，不会漏。
+    QUNS 保留在 `fullscreen_reason()` 里做诊断，不再单独决定暂停。
     """
-    if query_notification_state() in FULLSCREEN_STATES:
-        return True
     return foreground_covers_monitor()
 
 
@@ -422,6 +421,24 @@ def foreground_covers_monitor(min_cover: float = 0.98) -> bool:
         if w > 0 and h > 0:
             best = max(best, (w * h) / float((m[2] - m[0]) * (m[3] - m[1])))
     return best >= min_cover
+
+
+def fullscreen_reason() -> str:
+    """诊断用：命中的是哪条判据，未命中返回空串。
+
+    只报前台窗口类名/矩形和 QUNS 状态，不读窗口标题，避免把文件名写进日志。
+    """
+    if foreground_covers_monitor():
+        fg = user32.GetForegroundWindow()
+        cls = ctypes.create_unicode_buffer(128)
+        rc = RECT()
+        if fg:
+            user32.GetClassNameW(fg, cls, 128)
+            user32.GetWindowRect(fg, ctypes.byref(rc))
+        return (f"前台铺满 cls={cls.value or '-'} "
+                f"rect=({rc.left},{rc.top},{rc.right},{rc.bottom})")
+    quns = query_notification_state()
+    return f"QUNS={quns}（未采信）" if quns in FULLSCREEN_STATES else ""
 
 WINEVENTPROC = ctypes.WINFUNCTYPE(
     None, wintypes.HANDLE, wintypes.DWORD, wintypes.HWND,

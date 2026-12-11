@@ -244,12 +244,14 @@ class WallpaperLayer:
 
         left, top, right, bottom = self.screen_rect
         w, h = right - left, bottom - top
-        x, y = screen_to_client(layers.progman, left, top)
+        # 必须挂到 layers.host，不是 layers.progman：Win10 Classic 桌面上
+        # DefView 可能在一个顶层 WorkerW 下，host 才是它的直接父窗口。
+        x, y = screen_to_client(layers.host, left, top)
 
         ex = WS_EX_LAYERED | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW
         hwnd = user32.CreateWindowExW(
             ex, CLASS_NAME, "SeaPet", WS_CHILD | WS_VISIBLE,
-            x, y, w, h, layers.progman, None, _hinst, None,
+            x, y, w, h, layers.host, None, _hinst, None,
         )
         if not hwnd:
             self._error = f"CreateWindowEx 失败 err={ctypes.get_last_error()}"
@@ -266,7 +268,8 @@ class WallpaperLayer:
         self._init_surface(w, h)
         self.generation += 1
         self._say(f"create hwnd=0x{hwnd:X} 屏幕矩形={self.screen_rect} "
-                  f"本地=({x},{y},{x + w},{y + h}) raised={int(layers.raised)} "
+                  f"本地=({x},{y},{x + w},{y + h}) host=0x{layers.host:X}"
+                  f"({class_name(layers.host)}) raised={int(layers.raised)} "
                   f"wallpaper=0x{layers.wallpaper:X} z 已插到 defview 之后")
         return True
 
@@ -455,10 +458,14 @@ class WallpaperLayer:
             return False, f"找不到桌面宿主：{exc}"
 
         parent = user32.GetParent(self.hwnd)
-        if parent != layers.progman and parent != layers.host:
-            return False, f"父窗口变了：0x{(parent or 0):X}({class_name(parent) if parent else '-'})"
+        if parent != layers.host:
+            return False, (
+                f"父窗口变了：0x{(parent or 0):X}"
+                f"({class_name(parent) if parent else '-'}) → 应为 "
+                f"0x{layers.host:X}({class_name(layers.host)})"
+            )
 
-        kids = children_in_z_order(parent)
+        kids = children_in_z_order(layers.host)
         try:
             mine = kids.index(self.hwnd)
             dev = kids.index(layers.defview)
@@ -501,6 +508,12 @@ class WallpaperLayer:
             ensure_wallpaper_host(layers, self._log)
             layers = find_desktop_layers()
         left, top, right, bottom = self.screen_rect
+        parent = user32.GetParent(self.hwnd)
+        if parent != layers.host:
+            # verify 里父窗口不对时只会报错；这里必须真正换回来，否则永远修不好。
+            if not user32.SetParent(self.hwnd, layers.host):
+                return False
+            self._say(f"repair 换父窗口 0x{(parent or 0):X} → 0x{layers.host:X}")
         x, y = screen_to_client(layers.host, left, top)
         ok = bool(user32.SetWindowPos(
             self.hwnd, layers.insert_after, x, y, right - left, bottom - top,

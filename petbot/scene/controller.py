@@ -37,7 +37,7 @@ from PIL import Image, ImageChops
 from ..applog import log
 from ..desktop.icons import DesktopIcons
 from ..desktop.wallpaper_layer import WallpaperLayer
-from ..desktop.win32defs import is_fullscreen_active, set_dpi_awareness
+from ..desktop.win32defs import fullscreen_reason, is_fullscreen_active, set_dpi_awareness
 from ..overlay.field import Field
 from . import creatures, moonactors, moonprops, moonterrain, seawaves, terrain, waves
 from . import theme as themes
@@ -347,7 +347,7 @@ class SceneRunner:
                         self._paused = paused
                         self.stats["paused"] = paused
                         if paused:
-                            log("scene", "检测到全屏应用，暂停渲染")
+                            log("scene", f"检测到全屏应用，暂停渲染（{fullscreen_reason()}）")
                         else:
                             # 恢复第一拍就把图标比对和看门狗都补齐：
                             # 全屏期间桌面可能被改过、层级也可能被动过。
@@ -765,8 +765,10 @@ class SceneRunner:
                 if paused != self._paused:
                     self._paused = paused
                     self.stats["paused"] = paused
-                    log("scene", "检测到全屏应用，暂停渲染" if paused
-                        else "全屏结束，恢复渲染")
+                    if paused:
+                        log("scene", f"检测到全屏应用，暂停渲染（{fullscreen_reason()}）")
+                    else:
+                        log("scene", "全屏结束，恢复渲染")
                     if not paused:
                         next_icon_check = now
                         next_watchdog = now
