@@ -24,7 +24,9 @@ from .scene.controller import SceneConfig, SceneRunner
 from .ui.preview_dialog import confirm_plan
 from .ui.robot_window import RobotWindow
 from .ui.tray import TrayController
+from . import updater
 from .update import check as check_update
+from .update import pack_urls, pick_pack
 from .update import repo_of as update_repo
 
 
@@ -48,9 +50,11 @@ def _primary_rect() -> tuple[int, int, int, int]:
 
 
 class _UpdateBridge(QObject):
-    """更新检查跑在后台线程，结果用信号切回主线程（QTimer 不能跨线程用）。"""
+    """更新检查/下载跑在后台线程，结果用信号切回主线程（QTimer 不能跨线程用）。"""
 
-    done = Signal(object, bool)          # (info|None, manual)
+    done = Signal(object, bool)          # (Update|None, manual)
+    dl_progress = Signal(float, str)     # (0..1, 提示文字)
+    dl_done = Signal(str)                # "" = 成功，否则是失败原因
 
 
 class DeskPetApp:
@@ -122,10 +126,15 @@ class DeskPetApp:
         self._fs_timer.start()
 
         # ---- 更新推送（默认开：启动 15s 后一次，之后每 check_hours 小时）----
-        self._update_info: tuple[str, str] | None = None
+        self._update_info = None            # update.Update
         self._update_busy = False
+        self._dl_busy = False
+        self._update_failed = False
+        self._applied = ""                  # 已装好的新版本号（待重启）
         self._update_bridge = _UpdateBridge()
         self._update_bridge.done.connect(self._guard(self._on_update_checked))
+        self._update_bridge.dl_progress.connect(self._guard(self._on_dl_progress))
+        self._update_bridge.dl_done.connect(self._guard(self._on_dl_done))
         upd = self.settings.get("update") or {}
         if upd.get("enabled", True) and update_repo(self.settings):
             QTimer.singleShot(15_000, self._guard(self.check_updates))
@@ -173,9 +182,11 @@ class DeskPetApp:
         threading.Thread(target=work, daemon=True, name="UpdateCheck").start()
 
     def _on_update_checked(self, info, manual: bool) -> None:
+        if self._applied:                   # 已装好只等重启，别再喊一遍
+            return
         if info:
             self._update_info = info
-            tag = info[0]
+            tag = info.version
             self.bot.set_bubble(f"有新版本 {tag}")
             self.bot.play("peek", 2200)
             self.tray.set_label("update", f"下载新版本 {tag}")
@@ -185,11 +196,80 @@ class DeskPetApp:
             self.tray.set_label("update", "检查更新")
 
     def open_update(self) -> None:
-        """有更新就打开下载页；没有就当手动检查。"""
-        if self._update_info:
-            webbrowser.open(self._update_info[1])
+        """托盘/右键「下载新版本」：下载落地 → 问重启；失败转网页下载。"""
+        if self._applied:
+            self._prompt_restart()
             return
-        self.check_updates(manual=True)
+        if self._dl_busy:
+            self.bot.set_bubble("正在下载…")
+            return
+        if self._update_info is None:
+            self.check_updates(manual=True)
+            return
+        if self._update_failed:
+            info = self._update_info
+            webbrowser.open(info.pan or info.page)
+            return
+        self._start_download()
+
+    def _start_download(self) -> None:
+        upd = self._update_info
+        pack = pick_pack(upd)
+        if pack is None:                    # 清单里没有可校验的包：别裸下
+            self._update_failed = True
+            self.bot.set_bubble("去网页下载吧")
+            webbrowser.open(upd.pan or upd.page)
+            return
+        urls = pack_urls(pack, upd)
+        self._dl_busy = True
+        self._update_failed = False
+        self.bot.set_progress(0.0)
+        self.bot.set_bubble("下载 0%")
+        self.bot.play("peek", 900)
+
+        def work():
+            err = ""
+            try:
+                updater.install(pack, urls, upd.version,
+                                progress=self._update_bridge.dl_progress.emit)
+            except Exception as exc:        # noqa: BLE001 - 失败降到网页下载
+                err = str(exc) or type(exc).__name__
+            self._dl_busy = False
+            self._update_bridge.dl_done.emit(err)
+
+        threading.Thread(target=work, daemon=True, name="UpdateInstall").start()
+
+    def _on_dl_progress(self, frac: float, text: str) -> None:
+        self.bot.set_progress(frac)
+        self.bot.set_bubble(text)
+
+    def _on_dl_done(self, err: str) -> None:
+        self.bot.set_progress(None)
+        if err:
+            self._update_failed = True
+            self.bot.set_bubble("更新没成功")
+            self.bot.play("bump", 1800)
+            self.tray.set_label("update", "打开下载页")
+            print(f"[DeskPet] 更新失败：{err}")
+            return
+        self._applied = self._update_info.version
+        self.bot.set_bubble(f"{self._applied} 已装好")
+        self.bot.play("peek", 2000)
+        self.tray.set_label("update", f"重启到 {self._applied}")
+        self._prompt_restart()
+
+    def _prompt_restart(self) -> None:
+        from .ui.update_dialog import ask_restart
+
+        if ask_restart(self._applied):
+            self._restart()
+
+    def _restart(self) -> None:
+        """拉起新版（新进程自己等单实例锁释放），旧进程退出。"""
+        if not updater.schedule_restart():
+            self.bot.set_bubble("重启失败，手动开吧")
+            return
+        self.quit()
 
     # ---------- settings window ----------
     def open_settings(self) -> None:
@@ -304,8 +384,12 @@ class DeskPetApp:
         """Right-click on the robot itself - same powers as the tray icon."""
         menu = QMenu()
         running = self.orch.running
-        upd_label = (f"下载新版本 {self._update_info[0]}"
-                     if self._update_info else "检查更新")
+        if self._applied:
+            upd_label = f"重启到 {self._applied}"
+        elif self._update_info:
+            upd_label = f"下载新版本 {self._update_info.version}"
+        else:
+            upd_label = "检查更新"
         for label, fn, enabled in (
             ("整理桌面…", self.summon, not running),
             ("停止整理", self.stop, running),
@@ -550,15 +634,24 @@ class DeskPetApp:
         self.qapp.quit()
 
 
-def main() -> int:
+def main(retries: int = 0) -> int:
     from PySide6.QtWidgets import QApplication
 
     from .desktop.win32defs import set_dpi_awareness
 
     set_dpi_awareness()
     # Single instance: keep the handle alive for the process lifetime.
-    mutex = kernel32.CreateMutexW(None, True, "DeskPet_SingleInstance_v1")
-    if ctypes.get_last_error() == 183:  # ERROR_ALREADY_EXISTS
+    # 自动更新重启时旧进程还没放锁，retries 会重试几秒等它退出。
+    mutex = None
+    for i in range(retries + 1):
+        handle = kernel32.CreateMutexW(None, True, "DeskPet_SingleInstance_v1")
+        if ctypes.get_last_error() != 183:  # ERROR_ALREADY_EXISTS
+            mutex = handle
+            break
+        kernel32.CloseHandle(handle)
+        if i < retries:
+            time.sleep(0.1)
+    if mutex is None:
         return 0
     qapp = QApplication([])
     qapp.setQuitOnLastWindowClosed(False)

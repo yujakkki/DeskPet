@@ -12,6 +12,14 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+# 上次更新装到一半就退出了？这里接着装完（异常一律吞掉，不拦启动）。
+# 必须在导入 petbot.config / petbot.ui 之前跑：那些模块可能正处在半替换状态。
+try:
+    from petbot.updater import recover_pending
+    recover_pending()
+except Exception:                     # noqa: BLE001
+    pass
+
 from PySide6.QtWidgets import QApplication
 
 from petbot.config import load_settings
@@ -62,6 +70,7 @@ def main(argv=None) -> int:
     parser.add_argument("--x", type=int)
     parser.add_argument("--y", type=int)
     parser.add_argument("--smoke", action="store_true", help="启动托盘 2.5 秒后自动退出，用于验收")
+    parser.add_argument("--restart", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
     settings = load_settings()
     if args.walk_demo:
@@ -76,7 +85,8 @@ def main(argv=None) -> int:
         QTimer.singleShot(2500, app.quit)
         return qapp.exec()
     from petbot.app import main as tray_main
-    return tray_main()
+    # --restart：旧进程还在退出，单实例锁要等它放掉（最多 10 秒）
+    return tray_main(retries=100 if args.restart else 0)
 
 
 if __name__ == "__main__":

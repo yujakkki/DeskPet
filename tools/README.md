@@ -8,6 +8,7 @@
 | 脚本 | 作用 |
 |---|---|
 | `run_scene.py` | 海景**常驻**挂到桌面上跑（不是跑几秒就撤的验证脚本） |
+| `release.py` | 一条命令发版：bump 版本 → 打 delta/code/portable 三个包 → 传 Release → 写 `update/manifest.json` 并推送 |
 | `status_board.py` | 扫描源码生成 `功能看板.html`：三个主功能（整理 / 海景 / 转格式）及其分支的进度、接入、预览 |
 
 ## 预览出图（离线看效果，不碰真实桌面）

@@ -56,7 +56,7 @@
   "update": {
     "enabled": true,
     "check_hours": 24,
-    "repo": ""
+    "repo": "yujakkki/DeskPet"
   },
   "scene": {
     "theme": "open-01"
