@@ -238,6 +238,86 @@ def find_desktop_layers() -> DesktopLayers:
                          detect_raised(progman, defview))
 
 
+def _is_wallpaper_workerw(hwnd: int) -> bool:
+    """WorkerW 且里面没有 DefView —— 才是真正承载壁纸的那一层。"""
+    return class_name(hwnd) == WORKERW_CLASS and not find_child(hwnd, DEFVIEW_CLASS)
+
+
+def find_classic_wallpaper_host(layers: DesktopLayers) -> int:
+    """Classic 桌面的独立壁纸 WorkerW（没有 DefView 的那个）。
+
+    优先 host 下的子 WorkerW；否则枚举顶层，从图标宿主之后开始找
+    （z 序更靠后 = 更底下），避免抓到别的前台 WorkerW。
+    """
+    # 先看 host / Progman 的子 WorkerW（0x052C 可能建在他们下面）。
+    # 只在 DefView 之后（更底下）找，避免抓到图标层上面的 WorkerW。
+    for parent in (layers.host, layers.progman):
+        kids = children_in_z_order(parent)
+        try:
+            dv = kids.index(layers.defview)
+        except ValueError:
+            dv = -1
+        scan = kids[dv + 1:] if dv >= 0 else kids
+        for child in scan:
+            if _is_wallpaper_workerw(child):
+                return child
+
+    tops: list[int] = []
+
+    @WNDENUMPROC
+    def collect(hwnd, _lparam):
+        tops.append(hwnd)
+        return True
+
+    user32.EnumWindows(collect, 0)
+    start = tops.index(layers.host) + 1 if layers.host in tops else 0
+    for hwnd in tops[start:] + tops[:start]:
+        if _is_wallpaper_workerw(hwnd):
+            return hwnd
+    return 0
+
+
+def ensure_classic_wallpaper_host(layers: DesktopLayers, logger=None,
+                                  timeout: float = 1.2) -> int:
+    """Classic 桌面也需要独立的壁纸 WorkerW，不能和图标层抢同一棵子树。
+
+    1.2.1/1.2.2 把层挂在图标宿主下，结果只能二选一：不带裁剪就盖住图标，
+    带 WS_CLIPSIBLINGS 就被 DefView 整块裁掉。正确做法和 Raised 一样：
+    找/建一个没有 DefView 的 WorkerW，把层挂进去，图标在另一棵子树里。
+    """
+    if layers.raised:
+        return ensure_wallpaper_host(layers, logger, timeout)
+
+    host = find_classic_wallpaper_host(layers)
+    if host:
+        return host
+
+    def say(msg: str) -> None:
+        if logger:
+            logger("host", msg)
+
+    for wparam, lparam in ((0, 0), (0x0D, 1)):
+        res = ctypes.c_ssize_t(0)
+        ok = user32.SendMessageTimeoutW(
+            layers.progman, WM_SPAWN_WORKER, wparam, lparam, SMTO_NORMAL, 2000,
+            ctypes.byref(res),
+        )
+        say(f"Classic 0x052C(wparam=0x{wparam:X},lparam=0x{lparam:X}) → 返回={ok}")
+        deadline = time.monotonic() + timeout / 2
+        while time.monotonic() < deadline:
+            try:
+                fresh = find_desktop_layers()
+            except DesktopHostUnavailable:
+                break
+            host = find_classic_wallpaper_host(fresh)
+            if host:
+                say(f"Classic 壁纸宿主 WorkerW=0x{host:X}")
+                return host
+            time.sleep(0.05)
+    say("Classic 壁纸 WorkerW 仍未出现")
+    return 0
+
+
 def screen_to_client(hwnd: int, x: int, y: int) -> tuple[int, int]:
     pt = POINT(int(x), int(y))
     if not user32.ScreenToClient(hwnd, ctypes.byref(pt)):

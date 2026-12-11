@@ -299,15 +299,23 @@ class DeskPetApp:
         geo = screen.availableGeometry() if screen else None
         if geo is None:
             return 300, 500
-        return (geo.right() - self.bot.width() // 2 - 24,
-                geo.bottom() - self.bot.foot_offset - 8)
+        dpr = float(screen.devicePixelRatio())
+        # 返回物理像素脚点；RobotWindow._place 再除以 dpr 落到 Qt 逻辑窗口。
+        return (round(geo.right() * dpr - self.bot._sprite_w / 2 - 24 * dpr),
+                round(geo.bottom() * dpr - self.bot.foot_offset * dpr - 8 * dpr))
 
     def _home_foot(self) -> tuple[int, int]:
-        """常驻位置：拖动保存过的 home，否则主屏右下角。"""
+        """常驻位置：拖动保存过的 home，否则主屏右下角。坐标一律物理像素。"""
         home = self.settings["bot"].get("home")
-        if (isinstance(home, list) and len(home) == 2
-                and self._on_screen(int(home[0]), int(home[1]))):
-            return int(home[0]), int(home[1])
+        if isinstance(home, list) and len(home) == 2:
+            x, y = int(home[0]), int(home[1])
+            if self.settings["bot"].get("home_v") != 2:
+                # 1.2.3 及以前存的是 Qt 逻辑坐标，先换算成物理像素。
+                screen = QGuiApplication.primaryScreen()
+                dpr = float(screen.devicePixelRatio()) if screen else 1.0
+                x, y = round(x * dpr), round(y * dpr)
+            if self._on_screen(x, y):
+                return x, y
         return self._default_home()
 
     def _show_home(self) -> None:
@@ -323,15 +331,22 @@ class DeskPetApp:
 
     @staticmethod
     def _on_screen(x: int, y: int) -> bool:
-        point = QPoint(x, y)
-        return any(s.geometry().contains(point) for s in QGuiApplication.screens())
+        """x/y 是物理像素；QScreen.geometry() 是逻辑像素，要乘回 dpr。"""
+        for s in QGuiApplication.screens():
+            g = s.geometry()
+            d = float(s.devicePixelRatio())
+            if (g.left() * d <= x <= (g.right() + 1) * d
+                    and g.top() * d <= y <= (g.bottom() + 1) * d):
+                return True
+        return False
 
     def _ensure_visible(self) -> None:
         if not self.bot.isVisible():
             self._show_home()
 
     def _save_home(self, x: int, y: int) -> None:
-        self.settings["bot"]["home"] = [x, y]
+        self.settings["bot"]["home"] = [x, y]     # 物理像素
+        self.settings["bot"]["home_v"] = 2
         save_settings(self.settings)
         print(f"[DeskPet] 新位置 {x},{y}")
 
@@ -340,6 +355,7 @@ class DeskPetApp:
             self.bot.set_bubble("正在整理中…")
             return
         self.settings["bot"].pop("home", None)
+        self.settings["bot"].pop("home_v", None)
         save_settings(self.settings)
         x, y = self._default_home()
         self.bot.set_bubble("回到默认位置")

@@ -37,6 +37,16 @@ MIN_WALK_MS = 90.0  # 极短距离兜底，否则只有一两个 tick，看不�
 EASED_SKINS = {"saucer"}
 
 
+def screen_dpr() -> float:
+    """Qt 的逻辑像素 → 物理像素倍率。100% = 1，150% = 1.5。
+
+    本模块内部一律按物理像素算（图标脚点、海景画布都是物理像素）；
+    只有 `move()` / `setGeometry()` 和鼠标事件是 Qt 逻辑坐标，进出时换算。
+    """
+    scr = QGuiApplication.primaryScreen()
+    return float(scr.devicePixelRatio()) if scr else 1.0
+
+
 def ease_move(p: float) -> float:
     """快启 -> 匀速巡航 -> 滑行停下，端点严格 0 / 1，不过冲。"""
     a, d = EASE_ACC, EASE_DEC
@@ -72,6 +82,9 @@ class SpeechBubble(QWidget):
         self.setAttribute(Qt.WA_ShowWithoutActivating, True)
         self.setAttribute(Qt.WA_TransparentForMouseEvents, True)
         self._imgs: list[QImage] = []
+        self._dpr = screen_dpr()
+        self._img_w = 0              # 气泡内容的物理像素尺寸
+        self._img_h = 0
         self._anchor = None          # callable -> (x, y) 屏幕坐标
         self._below = None           # callable -> 宠物 hwnd（气泡贴它正上方）
         self._shown_at = 0.0
@@ -113,7 +126,9 @@ class SpeechBubble(QWidget):
         w = max(i.width() for i in self._imgs) + self.PAD * 2 + 8
         h = (sum(i.height() for i in self._imgs)
              + 6 * (len(self._imgs) - 1) + self.PAD * 2 + self.TAIL_H)
-        self.setFixedSize(w, h)
+        self._img_w, self._img_h = w, h
+        self.setFixedSize(max(1, round(w / self._dpr)),
+                          max(1, round(h / self._dpr)))
         if not self.isVisible():
             self.show()
         self._reposition()
@@ -168,18 +183,19 @@ class SpeechBubble(QWidget):
             return
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing, False)
-        bw = self.width() - 8
-        bh = self.height() - self.TAIL_H
+        p.scale(1.0 / self._dpr, 1.0 / self._dpr)   # 之后全按物理像素画
+        bw = self._img_w - 8
+        bh = self._img_h - self.TAIL_H
         p.fillRect(4, 0, bw, bh, QColor(self.INK))            # 深描边
         p.fillRect(8, 4, bw - 8, bh - 8, QColor(self.PAPER))  # 纸白底
         p.fillRect(8, 4, bw - 8, 2, QColor("#E4A362"))        # 顶部亮线
         # 底部居中的阶梯尾巴，尖端指向宠物头顶
-        tail_x = (self.width() - 12) // 2
+        tail_x = (self._img_w - 12) // 2
         for i in range(4):
             p.fillRect(tail_x, bh + i * 4, 12 - i * 3, 4, QColor(self.INK))
         y = 4 + self.PAD - 2
         for img in self._imgs:
-            p.drawImage((self.width() - img.width()) // 2, y, img)
+            p.drawImage((self._img_w - img.width()) // 2, y, img)
             y += img.height() + 6
 
 
@@ -189,6 +205,7 @@ class RobotWindow(QWidget):
         super().__init__(None)
         self.scale = max(10, int(scale))     # 百分比：100 = 原尺寸
         self.speed = float(speed)
+        self._dpr = screen_dpr()
         self.anim = Animator(frame_ms, idle_frame_ms)
         self._held_top_row = HELD_TOP
         self.set_skin(skin)
@@ -198,7 +215,11 @@ class RobotWindow(QWidget):
         self._sprite_y = self.HELD_SIZE
         self._foot_offset = self._sprite_y + foot_px(self.scale)  # icon strip + foot line
         win_w = max(w, self.HELD_SIZE)
-        self.setFixedSize(win_w, h + self.HELD_SIZE + round(8 * self._f()))
+        win_h = h + self.HELD_SIZE + round(8 * self._f())
+        self._win_w, self._win_h = win_w, win_h
+        # Qt 的窗口尺寸是逻辑像素；内部布局和绘制全部按物理像素。
+        self.setFixedSize(max(1, round(win_w / self._dpr)),
+                          max(1, round(win_h / self._dpr)))
         self.setAttribute(Qt.WA_TranslucentBackground, True)
         self.setAttribute(Qt.WA_ShowWithoutActivating, True)
         # 不用 WindowStaysOnTopHint：桌宠只该压在桌面图标上面，
@@ -273,7 +294,8 @@ class RobotWindow(QWidget):
         bottom = self._foot_offset
         if self._held is not None or self._carry_fx is not None:
             bottom = max(bottom, self._sprite_y + round(HELD_BOTTOM * self._f()))
-        self.setMask(QRegion(0, 0, self.width(), min(bottom, self.height())))
+        mask_bottom = min(max(1, round(bottom / self._dpr)), self.height())
+        self.setMask(QRegion(0, 0, self.width(), mask_bottom))
 
     # ---------- geometry ----------
     def show_at(self, x: float, y: float) -> None:
@@ -329,15 +351,22 @@ class RobotWindow(QWidget):
                 hwnd, GWL_EXSTYLE, style | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW
             )
 
+    @property
+    def _speed_px(self) -> float:
+        """物理像素/秒。speed 配置按 100% 逻辑速度理解，高 DPI 下乘 dpr，
+        否则 150% 屏幕上看起来会慢 1.5 倍。"""
+        return self.speed * self._dpr
+
     def _place(self) -> None:
-        self.move(round(self._foot.x() - self._sprite_w / 2),
-                  round(self._foot.y() - self._foot_offset))
+        self.move(round((self._foot.x() - self._sprite_w / 2) / self._dpr),
+                  round((self._foot.y() - self._foot_offset) / self._dpr))
         if hasattr(self, "_bubble_win"):
             self._bubble_win._reposition()
 
     def _bubble_anchor(self) -> tuple[int, int]:
-        """气泡挂点：宠物窗口中线、头顶高度（屏幕坐标）。"""
-        return (self.x() + self.width() // 2, self.y() + self._sprite_y)
+        """气泡挂点：宠物窗口中线、头顶高度（Qt 逻辑坐标）。"""
+        return (self.x() + self.width() // 2,
+                self.y() + round(self._sprite_y / self._dpr))
 
     def moveEvent(self, e) -> None:
         super().moveEvent(e)
@@ -364,7 +393,10 @@ class RobotWindow(QWidget):
         self._sprite_y = self.HELD_SIZE
         self._foot_offset = self._sprite_y + foot_px(scale)
         win_w = max(w, self.HELD_SIZE)
-        self.setFixedSize(win_w, h + self.HELD_SIZE + round(8 * self._f()))
+        win_h = h + self.HELD_SIZE + round(8 * self._f())
+        self._win_w, self._win_h = win_w, win_h
+        self.setFixedSize(max(1, round(win_w / self._dpr)),
+                          max(1, round(win_h / self._dpr)))
         self._apply_held_size()  # 正提着图标时跟随新体型重采样
         self._update_mask()      # 必须重算，否则旧 mask 会把新身体裁掉
         self._place()
@@ -386,7 +418,7 @@ class RobotWindow(QWidget):
         self._target = target
         self._from = QPointF(self._foot)
         self._elapsed = 0.0
-        self._dur = max(distance / self.speed * 1000.0, MIN_WALK_MS)
+        self._dur = max(distance / self._speed_px * 1000.0, MIN_WALK_MS)
         self._eased = self._skin in EASED_SKINS
         self._on_arrive = on_arrive
         # Face the walking direction; sprites are drawn front-on and mirrored.
@@ -427,7 +459,7 @@ class RobotWindow(QWidget):
             else:
                 delta = self._target - self._foot
                 distance = (delta.x() ** 2 + delta.y() ** 2) ** 0.5
-                step = self.speed * dt / 1000.0
+                step = self._speed_px * dt / 1000.0
                 if distance <= step:
                     self._arrive()
                 else:
@@ -463,7 +495,7 @@ class RobotWindow(QWidget):
         """图标落进文件夹时从光束底部弹 9 颗不透明像素，寿命在走人之前结束。"""
         self._spark_seed += 1
         seed = self._spark_seed
-        base_x = self.width() / 2
+        base_x = self._win_w / 2
         # 从图标下缘往外炸：放在图标中间会像贴图噪点
         base_y = self._held_top() + (self._held.height() if self._held else 0)
         for i in range(10):
@@ -516,7 +548,7 @@ class RobotWindow(QWidget):
             event.ignore()
             return
         pos = event.globalPosition()
-        self._press_global = QPointF(pos.x(), pos.y())
+        self._press_global = QPointF(pos.x() * self._dpr, pos.y() * self._dpr)
         self._drag_moved = False
         self._drag_delta = self._foot - self._press_global
         # Mid-cleanup drags are refused; the function menu is still available.
@@ -534,15 +566,17 @@ class RobotWindow(QWidget):
             event.ignore()
             return
         pos = event.globalPosition()
-        delta = QPointF(pos.x(), pos.y()) - self._press_global
+        now = QPointF(pos.x() * self._dpr, pos.y() * self._dpr)
+        delta = now - self._press_global
         if not self._drag_moved:
             # A few pixels of hand tremor must still count as a click.
-            if abs(delta.x()) + abs(delta.y()) < QApplication.startDragDistance():
+            limit = QApplication.startDragDistance() * self._dpr
+            if abs(delta.x()) + abs(delta.y()) < limit:
                 event.accept()
                 return
             self._drag_moved = True
             self.set_bubble("")
-        self._foot = QPointF(pos.x(), pos.y()) + self._drag_delta
+        self._foot = now + self._drag_delta
         self._place()
         event.accept()
 
@@ -753,7 +787,8 @@ class RobotWindow(QWidget):
     def paintEvent(self, _event) -> None:
         painter = QPainter(self)
         painter.setRenderHint(QPainter.Antialiasing, False)
-        sprite_x = (self.width() - self._sprite_w) // 2
+        painter.scale(1.0 / self._dpr, 1.0 / self._dpr)   # 之后全按物理像素画
+        sprite_x = (self._win_w - self._sprite_w) // 2
         sprite = frame_pixmap(self.anim.state, self.anim.phase, self.scale)
         # 待机统一朝左；行走/搬运按移动方向。
         mirror = self.anim.state == "idle" or self._facing < 0
@@ -770,7 +805,7 @@ class RobotWindow(QWidget):
         if self._held is not None:
             # 图标吸在机腹下的光束里，上缘压在光束截断处
             pm = self._held
-            x = (self.width() - pm.width()) // 2
+            x = (self._win_w - pm.width()) // 2
             y = self._held_top()
             if fx is not None and fx.get("mode") == "in":
                 p = min(1.0, fx["t"] / fx["dur"])
@@ -794,7 +829,7 @@ class RobotWindow(QWidget):
             p = min(1.0, fx["t"] / fx["dur"])
             e = 1 - (1 - p) ** 3
             scale = 1.0 - 0.62 * e
-            x = (self.width() - pm.width()) // 2
+            x = (self._win_w - pm.width()) // 2
             y = self._held_top() + round(e * 16 * self._f())
             painter.setOpacity(1.0 - p)
             painter.save()
@@ -810,8 +845,8 @@ class RobotWindow(QWidget):
 
         if self._progress is not None:
             # 像素风进度条：深描边 + 纸白底槽 + 硬边绿填充（2026-11-28 用户定）
-            bar_w = max(64, self.width() - 24)
-            bar_x = (self.width() - bar_w) // 2
+            bar_w = max(64, self._win_w - 24)
+            bar_x = (self._win_w - bar_w) // 2
             bar_h = 12
             bar_y = 6      # 放头顶上方，别压住腿
             painter.fillRect(bar_x - 4, bar_y - 4, bar_w + 8, bar_h + 8, QColor("#3B1409"))

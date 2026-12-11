@@ -48,11 +48,12 @@ from dataclasses import dataclass
 from PIL import Image
 
 from .win32defs import (
-    GWL_EXSTYLE, GWL_STYLE, HWND_BOTTOM, SWP_NOACTIVATE, SWP_SHOWWINDOW,
+    GWL_EXSTYLE, GWL_STYLE, HWND_BOTTOM, HWND_TOP, SWP_NOACTIVATE, SWP_SHOWWINDOW,
     WS_CHILD, WS_VISIBLE, kernel32, user32,
 )
 from .window_host import (
-    DesktopHostUnavailable, children_in_z_order, class_name, ensure_wallpaper_host,
+    DesktopHostUnavailable, children_in_z_order, class_name,
+    ensure_classic_wallpaper_host, ensure_wallpaper_host,
     find_child, find_desktop_layers, screen_to_client, window_rect, WORKERW_CLASS,
 )
 
@@ -226,8 +227,11 @@ class WallpaperLayer:
         """场景线程写 DIB、主线程读小块（`snapshot`），必须互斥。"""
         self._error = ""
         self._layered = False
-        """只在 Raised 桌面用 WS_EX_LAYERED；经典桌面用普通子窗口，
-        否则 DWM 会把它合成到非分层的图标层上面（2026-12-11 实测）。"""
+        """只在 Raised 桌面用 WS_EX_LAYERED；经典桌面用普通子窗口。"""
+        self._parent_kind = "raised"
+        """raised / wallpaper / defview —— verify 和 repair 按这个走。"""
+        self._wallpaper_host = 0
+        """Classic 桌面的独立壁纸 WorkerW（没有 DefView 的那一层）。"""
         self.generation = 0
         """每 create() 一次 +1。调用方据此判断「窗口换过、DIB 是空的」，
         需要整帧重推，不能只推差异条带。"""
@@ -259,16 +263,36 @@ class WallpaperLayer:
         w, h = right - left, bottom - top
 
         # Raised：DefView 是分层透明层，挂 host、插到 DefView 下方即可。
-        # Classic：DefView 的客户区是不透明背景，挂在 host 下会被它整块
-        # 盖死（加 WS_CLIPSIBLINGS 后直接裁成零像素）。必须挂进 DefView
-        # 内部、插到 SysListView32（图标）下方：子窗口画在父窗口背景之上，
-        # 海景可见；图标层在上，WS_CLIPSIBLINGS 只裁掉重叠的图标区域。
+        # Classic：必须找/建一个没有 DefView 的 WorkerW 当壁纸宿主，
+        # 把层挂进去。和图标层放在同一棵子树里只有两种结果 —— 不带裁剪
+        # 就盖住图标，带 WS_CLIPSIBLINGS 就被 DefView/ListView 整块裁掉。
+        # 独立 WorkerW 在图标层后面，互不重叠，两个问题同时消失。
+        wallpaper_host = 0
         if layers.raised:
             parent = layers.host
             insert_after = layers.defview
+            self._parent_kind = "raised"
         else:
-            parent = layers.defview
-            insert_after = layers.listview or HWND_BOTTOM
+            wallpaper_host = ensure_classic_wallpaper_host(
+                layers, logger=lambda tag, msg: self._say(msg)
+            )
+            if wallpaper_host:
+                # 0x052C 可能改了桌面结构，重新取一次快照。
+                try:
+                    layers = find_desktop_layers()
+                except DesktopHostUnavailable:
+                    pass
+                parent = wallpaper_host
+                # 壁纸 WorkerW 里可能还有系统壁纸子窗口；我们必须是它的最上层
+                # 子窗口（仍然在图标层后面，因为图标在另一棵子树）。
+                insert_after = HWND_TOP
+                self._parent_kind = "wallpaper"
+            else:
+                # 兜底：没有独立壁纸宿主时挂进 DefView、插到图标层下方。
+                parent = layers.defview
+                insert_after = layers.listview or HWND_BOTTOM
+                self._parent_kind = "defview"
+        self._wallpaper_host = wallpaper_host
         x, y = screen_to_client(parent, left, top)
 
         # 分层只对 Raised 桌面（宿主无重定向表面）是必需的。经典桌面用
@@ -300,14 +324,17 @@ class WallpaperLayer:
             user32.SetLayeredWindowAttributes(hwnd, 0, 255, LWA_ALPHA)
         self._init_surface(w, h)
         self.generation += 1
-        insert_name = "BOTTOM" if insert_after == HWND_BOTTOM else class_name(insert_after)
+        insert_name = ("BOTTOM" if insert_after == HWND_BOTTOM
+                       else "TOP" if insert_after == HWND_TOP
+                       else class_name(insert_after))
         dv_ex = int(user32.GetWindowLongPtrW(layers.defview, GWL_EXSTYLE))
         lv_ex = (int(user32.GetWindowLongPtrW(layers.listview, GWL_EXSTYLE))
                  if layers.listview else 0)
         self._say(f"create hwnd=0x{hwnd:X} 屏幕矩形={self.screen_rect} "
-                  f"本地=({x},{y},{x + w},{y + h}) parent=0x{parent:X}"
-                  f"({class_name(parent)}) insert=0x{insert_after:X}"
-                  f"({insert_name}) layered={int(self._layered)} "
+                  f"本地=({x},{y},{x + w},{y + h}) kind={self._parent_kind} "
+                  f"parent=0x{parent:X}({class_name(parent)}) "
+                  f"insert=0x{insert_after:X}({insert_name}) "
+                  f"layered={int(self._layered)} "
                   f"raised={int(layers.raised)} wallpaper=0x{layers.wallpaper:X} "
                   f"defview_ex=0x{dv_ex:X} listview_ex=0x{lv_ex:X}")
         return True
@@ -497,6 +524,22 @@ class WallpaperLayer:
             return False, f"找不到桌面宿主：{exc}"
 
         parent = user32.GetParent(self.hwnd)
+
+        if self._parent_kind == "wallpaper":
+            if not self._wallpaper_host or not user32.IsWindow(self._wallpaper_host):
+                return False, "壁纸宿主 WorkerW 已失效"
+            if parent != self._wallpaper_host:
+                return False, (
+                    f"父窗口变了：0x{(parent or 0):X}"
+                    f"({class_name(parent) if parent else '-'}) → 应为 "
+                    f"0x{self._wallpaper_host:X}({class_name(self._wallpaper_host)})"
+                )
+            rect = window_rect(self.hwnd)
+            want = self.screen_rect
+            if any(abs(a - b) > 1 for a, b in zip(rect, want)):
+                return False, f"矩形偏移 {rect} ≠ {want}"
+            return True, f"ok wallpaper_host=0x{self._wallpaper_host:X} rect={rect}"
+
         target = layers.host if layers.raised else layers.defview
         if parent != target:
             return False, (
@@ -555,7 +598,16 @@ class WallpaperLayer:
             ensure_wallpaper_host(layers, self._log)
             layers = find_desktop_layers()
         left, top, right, bottom = self.screen_rect
-        if layers.raised:
+        if self._parent_kind == "wallpaper":
+            host = ensure_classic_wallpaper_host(
+                layers, logger=lambda tag, msg: self._say(msg)
+            )
+            if not host:
+                return False
+            self._wallpaper_host = host
+            parent_target = host
+            insert_after = HWND_TOP
+        elif layers.raised:
             parent_target = layers.host
             insert_after = layers.defview
         else:
@@ -589,7 +641,10 @@ class WallpaperLayer:
             try:
                 d = find_desktop_layers()
                 ref = d.defview if d.raised else d.listview
-                dev = kids.index(ref)
+                if self._parent_kind == "wallpaper":
+                    dev = -1          # 图标在另一棵子树里，没有可比的兄弟索引
+                else:
+                    dev = kids.index(ref)
             except (ValueError, DesktopHostUnavailable):
                 dev = -1
             rect = window_rect(self.hwnd)

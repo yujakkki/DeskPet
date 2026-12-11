@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from PIL import ImageGrab
 from PySide6.QtCore import QFileInfo, Qt, QTimer
-from PySide6.QtGui import QImage, QIcon, QPainter, QPixmap
+from PySide6.QtGui import QGuiApplication, QImage, QIcon, QPainter, QPixmap
 from PySide6.QtWidgets import QFileIconProvider, QWidget
 
 from ..desktop import zorder
@@ -29,6 +29,7 @@ class PatchCover(QWidget):
         super().__init__(None)
         self._pm: QPixmap | None = None
         self._rect: tuple[int, int, int, int] | None = None
+        self._dpr = 1.0
         self._live = False
         """目标格确实露在桌面上的时候才跟海景实时帧；被窗口盖住时保持静态。"""
         self.setWindowFlags(
@@ -66,6 +67,7 @@ class PatchCover(QWidget):
         bw, bh = right - left, bottom - top
         qimg = QImage(data, bw, bh, bw * 4, QImage.Format_ARGB32).copy()
         self._pm = QPixmap.fromImage(qimg)
+        self._pm.setDevicePixelRatio(self._dpr)
         self.update()
 
     def cover(self, rect: tuple[int, int, int, int], below_hwnd: int) -> bool:
@@ -103,8 +105,14 @@ class PatchCover(QWidget):
         qimg = QImage(img.tobytes("raw", "RGB"), w, h, w * 3,
                       QImage.Format_RGB888).copy()
         self._pm = QPixmap.fromImage(qimg)
+        scr = QGuiApplication.primaryScreen()
+        self._dpr = float(scr.devicePixelRatio()) if scr else 1.0
+        self._pm.setDevicePixelRatio(self._dpr)
         self._rect = rect
-        self.setGeometry(*rect)
+        # rect 是物理像素；Qt 的 setGeometry 是逻辑像素。
+        self.setGeometry(round(rect[0] / self._dpr), round(rect[1] / self._dpr),
+                         max(1, round(w / self._dpr)),
+                         max(1, round(h / self._dpr)))
         self.show()
         if below_hwnd:
             # 压在机器人下面：它走到目标格时脚和身体不能被补丁盖住。
