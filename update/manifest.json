@@ -1,0 +1,27 @@
+{
+  "version": "1.2",
+  "released": "2026-12-11",
+  "notes": "自动更新（国内镜像版）：版本清单走 jsDelivr/ghfast，增量包几百 KB 原地更新，装完可一键重启",
+  "page": "https://github.com/yujakkki/DeskPet/releases/tag/v1.2",
+  "pan": "https://pan.quark.cn/s/50e9ee2644c9?pwd=PKvk",
+  "mirrors": [
+    "https://ghfast.top/",
+    "https://ghproxy.net/"
+  ],
+  "packs": [
+    {
+      "kind": "delta",
+      "base": "1.1",
+      "url": "https://github.com/yujakkki/DeskPet/releases/download/v1.2/DeskPet-1.2-delta.zip",
+      "size": 54844,
+      "sha256": "adeb97be7d5bee550e754a46eaaa76fbcd16effa99f205e7f1a4d62a23d4e4d3",
+      "deletes": []
+    },
+    {
+      "kind": "code",
+      "url": "https://github.com/yujakkki/DeskPet/releases/download/v1.2/DeskPet-1.2-code.zip",
+      "size": 20595255,
+      "sha256": "6c587a679130354e7dd68c148b1abda1926a087f0399ab8777e1c340202a59a0"
+    }
+  ]
+}
