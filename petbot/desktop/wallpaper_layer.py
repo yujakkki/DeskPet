@@ -25,6 +25,11 @@
 DWM 的另一条合成路径，`SetLayeredWindowAttributes` 把它接进来；`UpdateLayeredWindow`
 在这条链路上则不生效。
 
+**以上只适用于 Raised 桌面。** 经典桌面的宿主（WorkerW / 有重定向表面的 Progman）
+用普通子窗口 `WM_PAINT + BitBlt` 就能上屏；这时再加 `WS_EX_LAYERED`，
+DWM 会把它当独立合成层，压到非分层的图标层上面（2026-12-11 实测）。
+所以分层标志按 `layers.raised` 决定，不是所有桌面都加。
+
 ## 绘制方式
 
 不交给 Qt 管这个 HWND（Qt 建窗时无法指定 `WS_EX_LAYERED`）。这里自己建窗，
@@ -215,6 +220,9 @@ class WallpaperLayer:
         self._lock = threading.Lock()
         """场景线程写 DIB、主线程读小块（`snapshot`），必须互斥。"""
         self._error = ""
+        self._layered = False
+        """只在 Raised 桌面用 WS_EX_LAYERED；经典桌面用普通子窗口，
+        否则 DWM 会把它合成到非分层的图标层上面（2026-12-11 实测）。"""
         self.generation = 0
         """每 create() 一次 +1。调用方据此判断「窗口换过、DIB 是空的」，
         需要整帧重推，不能只推差异条带。"""
@@ -248,7 +256,13 @@ class WallpaperLayer:
         # DefView 可能在一个顶层 WorkerW 下，host 才是它的直接父窗口。
         x, y = screen_to_client(layers.host, left, top)
 
-        ex = WS_EX_LAYERED | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW
+        # 分层只对 Raised 桌面（宿主无重定向表面）是必需的。经典桌面的宿主
+        # 有重定向表面，普通子窗口就能上屏；再加 WS_EX_LAYERED 会被 DWM
+        # 当成独立合成层，压到非分层的图标层上面（2026-12-11 用户截图）。
+        self._layered = layers.raised
+        ex = WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW
+        if self._layered:
+            ex |= WS_EX_LAYERED
         hwnd = user32.CreateWindowExW(
             ex, CLASS_NAME, "SeaPet", WS_CHILD | WS_VISIBLE,
             x, y, w, h, layers.host, None, _hinst, None,
@@ -263,14 +277,16 @@ class WallpaperLayer:
 
         user32.SetWindowPos(hwnd, layers.insert_after, x, y, w, h,
                             SWP_NOACTIVATE | SWP_SHOWWINDOW)
-        # 255 = 完全不透明。分层标志本身就是上屏的前提，透明度只是副产品。
-        user32.SetLayeredWindowAttributes(hwnd, 0, 255, LWA_ALPHA)
+        if self._layered:
+            # 255 = 完全不透明。分层标志本身就是上屏的前提，透明度只是副产品。
+            user32.SetLayeredWindowAttributes(hwnd, 0, 255, LWA_ALPHA)
         self._init_surface(w, h)
         self.generation += 1
         self._say(f"create hwnd=0x{hwnd:X} 屏幕矩形={self.screen_rect} "
                   f"本地=({x},{y},{x + w},{y + h}) host=0x{layers.host:X}"
-                  f"({class_name(layers.host)}) raised={int(layers.raised)} "
-                  f"wallpaper=0x{layers.wallpaper:X} z 已插到 defview 之后")
+                  f"({class_name(layers.host)}) layered={int(self._layered)} "
+                  f"raised={int(layers.raised)} wallpaper=0x{layers.wallpaper:X} "
+                  f"z 已插到 defview 之后")
         return True
 
     def close(self) -> None:
