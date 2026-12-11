@@ -1,8 +1,8 @@
 {
-  "version": "1.2.2",
+  "version": "1.2.3",
   "released": "2026-12-11",
-  "notes": "修复 Win10 经典桌面图标被壁纸覆盖与闪烁（WS_CLIPSIBLINGS）；手动检查更新改为弹出下载选项；全屏误判修复",
-  "page": "https://github.com/yujakkki/DeskPet/releases/tag/v1.2.2",
+  "notes": "修复 Win10 经典桌面海景被裁掉：挂进 DefView、插到图标层下方；修复手动检查更新无反馈",
+  "page": "https://github.com/yujakkki/DeskPet/releases/tag/v1.2.3",
   "pan": "https://pan.quark.cn/s/50e9ee2644c9?pwd=PKvk",
   "mirrors": [
     "https://ghfast.top/",
@@ -11,17 +11,17 @@
   "packs": [
     {
       "kind": "delta",
-      "base": "1.2.1",
-      "url": "https://github.com/yujakkki/DeskPet/releases/download/v1.2.2/DeskPet-1.2.2-delta.zip",
-      "size": 23922,
-      "sha256": "cb0c4bfea8e70fae5502ef01adc06b5532e517302f6e48a90bd49607be03b338",
+      "base": "1.2.2",
+      "url": "https://github.com/yujakkki/DeskPet/releases/download/v1.2.3/DeskPet-1.2.3-delta.zip",
+      "size": 21984,
+      "sha256": "eacce2ba3e997c23b2e5d0b49333e0913e7be2c897b3c4ed814ecd339ebcb579",
       "deletes": []
     },
     {
       "kind": "code",
-      "url": "https://github.com/yujakkki/DeskPet/releases/download/v1.2.2/DeskPet-1.2.2-code.zip",
-      "size": 20596083,
-      "sha256": "0db3c6b00f37de9e7c07d0e6274e4a87be826ffd21c3c67a8716c5a410da9e83"
+      "url": "https://github.com/yujakkki/DeskPet/releases/download/v1.2.3/DeskPet-1.2.3-code.zip",
+      "size": 20596548,
+      "sha256": "e28fbe5e005fc7b2cee55bb02b8c61caca051cc6d58031dcc7e70c98d1e5d70d"
     }
   ]
 }
