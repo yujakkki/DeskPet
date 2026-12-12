@@ -24,7 +24,7 @@ from .scene.controller import SceneConfig, SceneRunner
 from .ui.preview_dialog import confirm_plan
 from .ui.robot_window import RobotWindow
 from .ui.tray import TrayController
-from . import updater
+from . import applog, autostart, updater
 from .update import check as check_update
 from .update import pack_urls, pick_pack
 from .update import repo_of as update_repo
@@ -107,7 +107,7 @@ class DeskPetApp:
                 "summon": self.summon, "stop": self.stop,
                 "undo": self.undo, "reset_home": self._reset_home,
                 "settings": self.open_settings, "feedback": self.open_feedback,
-                "update": self.open_update,
+                "update": self.open_update, "pan": self.open_update_page,
                 "scene_toggle": self.toggle_scene, "quit": self.quit,
             }.items()
         })
@@ -130,6 +130,8 @@ class DeskPetApp:
         self._update_busy = False
         self._dl_busy = False
         self._update_failed = False
+        self._retry_attempt = 0
+        self._retry_pending = False
         self._applied = ""                  # 已装好的新版本号（待重启）
         self._update_bridge = _UpdateBridge()
         self._update_bridge.done.connect(self._guard(self._on_update_checked))
@@ -143,6 +145,7 @@ class DeskPetApp:
             self._update_timer.setInterval(int(hours * 3_600_000))
             self._update_timer.timeout.connect(self._guard(self.check_updates))
             self._update_timer.start()
+        self._sync_autostart()              # 文件夹被挪动过也能修正自启路径
         self._show_home()                   # live on the desktop from the start
         QTimer.singleShot(700, self._greet)  # 开机出现后报到：<角色名>报道！
 
@@ -181,6 +184,7 @@ class DeskPetApp:
                 info = check_update(self.settings)
             except Exception as exc:      # 网络错误一律当没更新，但必须回主线程收尾
                 print(f"[DeskPet] 更新检查失败：{exc}")
+                applog.log("update", f"检查失败：{exc}")
             finally:
                 self._update_busy = False
             self._update_bridge.done.emit(info, manual)
@@ -194,7 +198,9 @@ class DeskPetApp:
             self._update_info = info
             tag = info.version
             self.tray.set_label("update", f"下载新版本 {tag}")
+            self._show_pan()
             if manual:
+                self._retry_attempt = 0
                 # 手动检查时直接给下载选项；自动检查只冒泡，不弹窗打断。
                 from .ui.update_dialog import ask_download
                 if ask_download(tag):
@@ -219,18 +225,28 @@ class DeskPetApp:
             self.check_updates(manual=True)
             return
         if self._update_failed:
-            info = self._update_info
-            webbrowser.open(info.pan or info.page)
+            # 失败后再点更新 = 重试，绝不自动跳网页。跳网页只能走托盘「网页下载」。
+            self._retry_attempt = 0
+            self._start_download()
             return
         self._start_download()
+
+    def open_update_page(self) -> None:
+        """托盘「网页下载」：只有用户明确点这一项才打开夸克/发布页。"""
+        info = self._update_info
+        url = (info.pan or info.page) if info else ""
+        if url:
+            webbrowser.open(url)
+
+    def _show_pan(self) -> None:
+        info = self._update_info
+        self.tray.set_visible("pan", bool(info and (info.pan or info.page)))
 
     def _start_download(self) -> None:
         upd = self._update_info
         pack = pick_pack(upd)
         if pack is None:                    # 清单里没有可校验的包：别裸下
-            self._update_failed = True
-            self.bot.set_bubble("去网页下载吧")
-            webbrowser.open(upd.pan or upd.page)
+            self._on_dl_done("清单里没有可校验的更新包")
             return
         urls = pack_urls(pack, upd)
         self._dl_busy = True
@@ -259,13 +275,44 @@ class DeskPetApp:
         self.bot.set_progress(None)
         if err:
             self._update_failed = True
-            self.bot.set_bubble("更新没成功")
-            self.bot.play("bump", 1800)
-            self.tray.set_label("update", "打开下载页")
+            applog.log("update", f"下载/安装失败：{err}")
             print(f"[DeskPet] 更新失败：{err}")
+            self.bot.set_bubble("更新失败，稍后自动重试")
+            self.bot.play("bump", 1800)
+            self._show_pan()
+            self._schedule_retry()
             return
+        self._update_failed = False
+        self._retry_attempt = 0
+        self._retry_pending = False
+        self.tray.set_visible("pan", False)
         self._applied = self._update_info.version
         self.bot.set_bubble(f"{self._applied} 已装好")
+
+    def _schedule_retry(self) -> None:
+        """失败后自动重试：5/10/20/40/60 秒退避，之后每 60 秒，直到成功。"""
+        if self._retry_pending or not self._update_info or self._applied:
+            return
+        delay = (5, 10, 20, 40, 60)[min(self._retry_attempt, 4)]
+        self._retry_attempt += 1
+        self._retry_pending = True
+        self.tray.set_label("update", f"{delay}s 后重试")
+        self.bot.set_bubble(f"更新失败，{delay}s 后重试")
+        QTimer.singleShot(delay * 1000, self._guard(self._retry_update))
+
+    def _retry_update(self) -> None:
+        self._retry_pending = False
+        if self._applied or self._dl_busy or self._update_busy:
+            return
+        upd = self._update_info
+        if upd is None or pick_pack(upd) is None:
+            # 清单或包不对：重新拉清单，10 秒后再试。
+            self._update_info = None
+            self.check_updates(manual=False)
+            self._retry_pending = True
+            QTimer.singleShot(10_000, self._guard(self._retry_update))
+            return
+        self._start_download()
         self.bot.play("peek", 2000)
         self.tray.set_label("update", f"重启到 {self._applied}")
         self._prompt_restart()
@@ -651,6 +698,16 @@ class DeskPetApp:
         theme = self.settings.get("scene", {}).get("theme")
         if theme:
             self._scene_switch_theme(theme)
+        self._sync_autostart()
+
+    def _sync_autostart(self) -> None:
+        want = bool((self.settings.get("app") or {}).get("autostart", False))
+        try:
+            autostart.set_enabled(want)
+        except Exception as exc:
+            applog.log("app", f"开机自启设置失败：{exc}")
+            if want:
+                self.bot.set_bubble("开机自启设置失败")
 
     def save_settings_now(self) -> None:
         save_settings(self.settings)

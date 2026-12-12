@@ -16,7 +16,7 @@ class TrayController:
         for label, key in (
             ("整理桌面…", "summon"), ("停止整理", "stop"),
             ("设置…", "settings"), ("反馈 bug", "feedback"),
-            ("检查更新", "update"),
+            ("检查更新", "update"), ("网页下载", "pan"),
             ("撤销上一批", "undo"), ("回到默认位置", "reset_home"),
             ("开启海景", "scene_toggle"), ("退出", "quit"),
         ):
@@ -24,6 +24,7 @@ class TrayController:
             action.triggered.connect(actions[key])
             menu.addAction(action)
             self._actions[key] = action
+        self._actions["pan"].setVisible(False)   # 只有用户明确选择才露出
         self.tray.setContextMenu(menu)
         self.tray.activated.connect(
             lambda reason: actions["summon"]()
@@ -35,6 +36,11 @@ class TrayController:
         action = self._actions.get(key)
         if action is not None:
             action.setText(text)
+
+    def set_visible(self, key: str, visible: bool) -> None:
+        action = self._actions.get(key)
+        if action is not None:
+            action.setVisible(visible)
 
     def set_icon(self) -> None:
         """换皮肤后刷新托盘图标。"""

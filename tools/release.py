@@ -37,13 +37,21 @@ DIST = ROOT / "deploy"
 GH = DIST / ".cache" / "bin" / "gh.exe"
 REPO = "yujakkki/DeskPet"
 PAN = "https://pan.quark.cn/s/50e9ee2644c9?pwd=PKvk"
-MIRRORS = ["https://ghfast.top/", "https://ghproxy.net/"]
+# 增量包放仓库里，走 jsDelivr / GitHub raw 镜像；Release 资产在部分网络下
+# 下不动（2026-12-12 用户实机失败），仓库文件更稳。
+REPO_MIRRORS = [
+    f"https://cdn.jsdelivr.net/gh/{REPO}@master/",
+    f"https://ghfast.top/https://raw.githubusercontent.com/{REPO}/master/",
+    f"https://ghproxy.net/https://raw.githubusercontent.com/{REPO}/master/",
+]
+MIRRORS = REPO_MIRRORS + ["https://ghfast.top/", "https://ghproxy.net/"]
 
 # 更新包覆盖的范围：与 petbot/updater.py 的白名单对齐，不含 python/ 与 vendor/
 PACK_PATHS = ("petbot", "assets", "run.py", "cli.py", "README.md",
               "config/settings.default.json")
 # 只进仓库、不进更新包的开发文件
-EXTRA_TRACKED = ("tools/release.py", "tools/README.md")
+EXTRA_TRACKED = ("tools/release.py", "tools/README.md",
+                 "tools/preview_settings.py", ".gitignore")
 
 
 def git(*args: str) -> str:
@@ -201,9 +209,14 @@ def write_manifest(version: str, tag: str, base: str, notes: str,
                    code: Path) -> Path:
     packs: list[dict] = []
     if delta is not None:
+        # 增量包同时放进仓库（update/packs/），清单用相对路径；
+        # 客户端的 mirrors 会拼出 jsDelivr / ghfast raw 地址。
+        pack_dir = ROOT / "update" / "packs"
+        pack_dir.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(delta, pack_dir / delta.name)
         packs.append({
             "kind": "delta", "base": base,
-            "url": asset_url(tag, delta.name),
+            "url": (Path("update") / "packs" / delta.name).as_posix(),
             "size": delta.stat().st_size, "sha256": sha256_of(delta),
             "deletes": delta_deletes,
         })
@@ -283,7 +296,27 @@ def main() -> int:
 
     manifest = write_manifest(new, tag, prev.lstrip("vV"), notes,
                               delta, deletes, code)
-    git("add", "update/manifest.json")
+
+    # 再给 1.2.3 这种跳过好几个版本的用户留一条 delta，避免只能下 20MB code 包。
+    old_tag = "v1.2.3"
+    tags = git("tag", "-l", old_tag).splitlines()
+    if old_tag != prev and old_tag in tags:
+        old_files, old_dels = changed_since(old_tag)
+        old_delta = make_zip(old_files, DIST / f"DeskPet-{new}-delta-{old_tag.lstrip('v')}.zip")
+        pack_dir = ROOT / "update" / "packs"
+        pack_dir.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(old_delta, pack_dir / old_delta.name)
+        data = json.loads(manifest.read_text(encoding="utf-8"))
+        data["packs"].insert(0, {
+            "kind": "delta", "base": old_tag.lstrip("vV"),
+            "url": (Path("update") / "packs" / old_delta.name).as_posix(),
+            "size": old_delta.stat().st_size, "sha256": sha256_of(old_delta),
+            "deletes": old_dels,
+        })
+        manifest.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n",
+                            encoding="utf-8")
+
+    git("add", "update/manifest.json", "update/packs")
     git("commit", "-m", f"chore: 更新清单 {tag}")
     git("push", "origin", "HEAD")
 

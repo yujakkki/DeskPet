@@ -459,6 +459,11 @@ class PageGeneral(QWidget):
         sl.addStretch(1)
         v.addWidget(Row("体型缩放", segs))
 
+        auto_on = bool((cfg.get("app") or {}).get("autostart", False))
+        auto = PxCheck("开机自启", checked=auto_on)
+        auto.toggled.connect(self._toggle_autostart)
+        v.addWidget(Row("启动", auto))
+
         home = bot.get("home", [0, 0])
         hl = QWidget()
         hll = QHBoxLayout(hl)
@@ -486,6 +491,10 @@ class PageGeneral(QWidget):
             b.setChecked(i == idx)
         if self._owner:
             self._owner.set_cfg(("bot", "scale"), int(pct))
+
+    def _toggle_autostart(self, on: bool) -> None:
+        if self._owner:
+            self._owner.set_cfg(("app", "autostart"), bool(on))
 
     def _use_current_home(self) -> None:
         if not self._owner:

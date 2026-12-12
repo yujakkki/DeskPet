@@ -3,6 +3,9 @@
   "dry_run": false,
   "peek_period": "weekly",
   "preview_confirmed_fingerprint": "",
+  "app": {
+    "autostart": false
+  },
   "categories": {
     "word": "Word",
     "pdf": "PDF",

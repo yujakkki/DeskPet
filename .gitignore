@@ -20,6 +20,8 @@ feedback/
 
 # ── 原始安装包 ──
 *.zip
+# 增量包例外：它要进仓库，走 jsDelivr 给客户端下载
+!update/packs/*.zip
 
 # ── 编辑器杂项 ──
 .vscode/
