@@ -5,6 +5,9 @@
   "page": "https://github.com/yujakkki/DeskPet/releases/tag/v1.2.4",
   "pan": "https://pan.quark.cn/s/50e9ee2644c9?pwd=PKvk",
   "mirrors": [
+    "https://cdn.jsdelivr.net/gh/yujakkki/DeskPet@master/",
+    "https://ghfast.top/https://raw.githubusercontent.com/yujakkki/DeskPet/master/",
+    "https://ghproxy.net/https://raw.githubusercontent.com/yujakkki/DeskPet/master/",
     "https://ghfast.top/",
     "https://ghproxy.net/"
   ],
@@ -12,7 +15,7 @@
     {
       "kind": "delta",
       "base": "1.2.3",
-      "url": "https://github.com/yujakkki/DeskPet/releases/download/v1.2.4/DeskPet-1.2.4-delta.zip",
+      "url": "update/packs/DeskPet-1.2.4-delta.zip",
       "size": 46564,
       "sha256": "457ab4972e33c50b8391651bbb5705662008015380cf7f23bd9daf636990a6f2",
       "deletes": []
