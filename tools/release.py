@@ -40,9 +40,11 @@ PAN = "https://pan.quark.cn/s/50e9ee2644c9?pwd=PKvk"
 # 增量包放仓库里，走 jsDelivr / GitHub raw 镜像；Release 资产在部分网络下
 # 下不动（2026-12-12 用户实机失败），仓库文件更稳。
 REPO_MIRRORS = [
-    f"https://cdn.jsdelivr.net/gh/{REPO}@master/",
-    f"https://ghfast.top/https://raw.githubusercontent.com/{REPO}/master/",
+    # 原始文件镜像排前面：jsDelivr 的 @master 会盯住旧提交最长 12 小时，
+    # 增量包刚发时它那边还 404，放最后只当兜底（2026-12-12 实机踩过）。
     f"https://ghproxy.net/https://raw.githubusercontent.com/{REPO}/master/",
+    f"https://ghfast.top/https://raw.githubusercontent.com/{REPO}/master/",
+    f"https://cdn.jsdelivr.net/gh/{REPO}@master/",
 ]
 MIRRORS = REPO_MIRRORS + ["https://ghfast.top/", "https://ghproxy.net/"]
 
