@@ -1,13 +1,13 @@
 {
-  "version": "1.2.5",
+  "version": "1.2.6",
   "released": "2026-12-12",
-  "notes": "更新失败不再跳夸克：自动退避重试，只有托盘「网页下载」才打开网页；新增开机自启开关；增量包改走仓库 CDN，修复国内下载失败",
-  "page": "https://github.com/yujakkki/DeskPet/releases/tag/v1.2.5",
+  "notes": "修复更新链路：清单多源并发取最新版本（CDN 缓存旧清单时不再漏更新）；装好即问重启，修掉下载中误弹重启框；下载超时降到 10s、镜像按类型拼接，增量包下载更快",
+  "page": "https://github.com/yujakkki/DeskPet/releases/tag/v1.2.6",
   "pan": "https://pan.quark.cn/s/50e9ee2644c9?pwd=PKvk",
   "mirrors": [
-    "https://cdn.jsdelivr.net/gh/yujakkki/DeskPet@master/",
-    "https://ghfast.top/https://raw.githubusercontent.com/yujakkki/DeskPet/master/",
     "https://ghproxy.net/https://raw.githubusercontent.com/yujakkki/DeskPet/master/",
+    "https://ghfast.top/https://raw.githubusercontent.com/yujakkki/DeskPet/master/",
+    "https://cdn.jsdelivr.net/gh/yujakkki/DeskPet@master/",
     "https://ghfast.top/",
     "https://ghproxy.net/"
   ],
@@ -15,24 +15,24 @@
     {
       "kind": "delta",
       "base": "1.2.3",
-      "url": "update/packs/DeskPet-1.2.5-delta-1.2.3.zip",
-      "size": 61160,
-      "sha256": "cd4d474cb773678354258188157e544db7a6571ed9480637f083383b67cccc6a",
+      "url": "update/packs/DeskPet-1.2.6-delta-1.2.3.zip",
+      "size": 69534,
+      "sha256": "883d44f08b3f01fb1cc9d0affae7590e589809a8b4e8be31ae2af58291e4b684",
       "deletes": []
     },
     {
       "kind": "delta",
-      "base": "1.2.4",
-      "url": "update/packs/DeskPet-1.2.5-delta.zip",
-      "size": 28462,
-      "sha256": "27666e87bd1fdcbca1a11485171b705c62f93cece3584157a73ca6dc76c06fd0",
+      "base": "1.2.5",
+      "url": "update/packs/DeskPet-1.2.6-delta.zip",
+      "size": 22877,
+      "sha256": "2f0c931008b3d915541d3f200033933185c329dd7cd0914e45b9ed117c0e6968",
       "deletes": []
     },
     {
       "kind": "code",
-      "url": "https://github.com/yujakkki/DeskPet/releases/download/v1.2.5/DeskPet-1.2.5-code.zip",
-      "size": 20600505,
-      "sha256": "8c59e9bce6c07084d7454776202ea5f66a127a755f6d0815ecca61b2dd3760ca"
+      "url": "https://github.com/yujakkki/DeskPet/releases/download/v1.2.6/DeskPet-1.2.6-code.zip",
+      "size": 20601337,
+      "sha256": "f881b6c95e2f55f2dcc8a2bffab5d3bfa978f6f0d6ef309738c2f1a5063b8434"
     }
   ]
 }
