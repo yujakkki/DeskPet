@@ -77,7 +77,7 @@ def download(urls: list[str], dest: Path, size: int = 0, sha256: str = "",
             digest = hashlib.sha256()
             done = 0
             last = 0.0
-            with urllib.request.urlopen(req, timeout=20) as resp:
+            with urllib.request.urlopen(req, timeout=10) as resp:
                 total = int(resp.headers.get("Content-Length") or 0) or size
                 with part.open("wb") as fh:
                     while True:
