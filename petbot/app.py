@@ -288,6 +288,8 @@ class DeskPetApp:
         self.tray.set_visible("pan", False)
         self._applied = self._update_info.version
         self.bot.set_bubble(f"{self._applied} 已装好")
+        self.tray.set_label("update", f"重启到 {self._applied}")
+        self._prompt_restart()
 
     def _schedule_retry(self) -> None:
         """失败后自动重试：5/10/20/40/60 秒退避，之后每 60 秒，直到成功。"""
@@ -302,7 +304,11 @@ class DeskPetApp:
 
     def _retry_update(self) -> None:
         self._retry_pending = False
-        if self._applied or self._dl_busy or self._update_busy:
+        if self._applied:
+            return
+        if self._dl_busy or self._update_busy:
+            # 正在别的下载/检查里，别把重试链断掉，3 秒后再来。
+            QTimer.singleShot(3_000, self._guard(self._retry_update))
             return
         upd = self._update_info
         if upd is None or pick_pack(upd) is None:
@@ -314,8 +320,6 @@ class DeskPetApp:
             return
         self._start_download()
         self.bot.play("peek", 2000)
-        self.tray.set_label("update", f"重启到 {self._applied}")
-        self._prompt_restart()
 
     def _prompt_restart(self) -> None:
         from .ui.update_dialog import ask_restart
