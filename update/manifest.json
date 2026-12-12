@@ -1,8 +1,8 @@
 {
-  "version": "1.2.4",
-  "released": "2026-12-11",
-  "notes": "修复 150%/4K 高分屏坐标错位（桌宠、整理、补丁）；Classic 桌面改用独立壁纸 WorkerW，海景与图标同时正常；检查更新增加进行中/已是最新反馈",
-  "page": "https://github.com/yujakkki/DeskPet/releases/tag/v1.2.4",
+  "version": "1.2.5",
+  "released": "2026-12-12",
+  "notes": "更新失败不再跳夸克：自动退避重试，只有托盘「网页下载」才打开网页；新增开机自启开关；增量包改走仓库 CDN，修复国内下载失败",
+  "page": "https://github.com/yujakkki/DeskPet/releases/tag/v1.2.5",
   "pan": "https://pan.quark.cn/s/50e9ee2644c9?pwd=PKvk",
   "mirrors": [
     "https://cdn.jsdelivr.net/gh/yujakkki/DeskPet@master/",
@@ -15,16 +15,24 @@
     {
       "kind": "delta",
       "base": "1.2.3",
-      "url": "update/packs/DeskPet-1.2.4-delta.zip",
-      "size": 46564,
-      "sha256": "457ab4972e33c50b8391651bbb5705662008015380cf7f23bd9daf636990a6f2",
+      "url": "update/packs/DeskPet-1.2.5-delta-1.2.3.zip",
+      "size": 61160,
+      "sha256": "cd4d474cb773678354258188157e544db7a6571ed9480637f083383b67cccc6a",
+      "deletes": []
+    },
+    {
+      "kind": "delta",
+      "base": "1.2.4",
+      "url": "update/packs/DeskPet-1.2.5-delta.zip",
+      "size": 28462,
+      "sha256": "27666e87bd1fdcbca1a11485171b705c62f93cece3584157a73ca6dc76c06fd0",
       "deletes": []
     },
     {
       "kind": "code",
-      "url": "https://github.com/yujakkki/DeskPet/releases/download/v1.2.4/DeskPet-1.2.4-code.zip",
-      "size": 20598841,
-      "sha256": "00ff09b9e587d879f22d93529ffb8524ac8c6346fc181b22578c634ef9d14765"
+      "url": "https://github.com/yujakkki/DeskPet/releases/download/v1.2.5/DeskPet-1.2.5-code.zip",
+      "size": 20600505,
+      "sha256": "8c59e9bce6c07084d7454776202ea5f66a127a755f6d0815ecca61b2dd3760ca"
     }
   ]
 }
