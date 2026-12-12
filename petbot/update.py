@@ -22,12 +22,14 @@ import json
 import re
 import time
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 
 from . import __version__
 
 API = "https://api.github.com/repos/{repo}/releases/latest"
 TIMEOUT = 8.0
+MANIFEST_TIMEOUT = 5.0      # 每个清单源单独限时；四源并发，整体看最慢的那个
 RAW = "https://raw.githubusercontent.com/{repo}/master/update/manifest.json"
 DEFAULT_REPO = "yujakkki/DeskPet"     # 配置里没写仓库时的兜底
 
@@ -142,29 +144,54 @@ def _pack_of(raw: dict) -> Pack | None:
 
 
 def manifest(settings: dict) -> Update | None:
-    """拉版本清单；全源失败返回 None（不抛错）。"""
+    """拉版本清单；全源失败返回 None（不抛错）。
+
+    每个源都试一遍，取**版本号最大**的那一份：CDN 缓存过期时（jsDelivr 的
+    `@master` 会盯住 12 小时前的提交）第一个源可能还是旧版本，只认第一个
+    成功源就会永远错过新版本，2026-12-12 实机踩过。
+    """
     repo = repo_of(settings)
     if not repo:
         return None
-    for url in _urls(settings, repo):
+    urls = _urls(settings, repo)
+
+    def fetch(url: str) -> dict | None:
         try:
-            data = _get_json(url)
-        except Exception:                    # noqa: BLE001 - 换下一个源
+            return _get_json(url, timeout=MANIFEST_TIMEOUT)
+        except Exception:                    # noqa: BLE001 - 单个源挂了不算错
+            return None
+
+    # 并发拉：四个源串行要 30 秒以上，桌面端会以为「检查更新卡住了」。
+    with ThreadPoolExecutor(max_workers=len(urls)) as pool:
+        datas = [d for d in pool.map(fetch, urls) if d is not None]
+
+    best: Update | None = None
+    best_ver: tuple[int, int, int] | None = None
+    for data in datas:
+        upd = _update_of(data, repo)
+        if upd is None:
             continue
-        version = str(data.get("version") or "").strip()
-        if not version:
-            continue
-        packs = [p for p in (_pack_of(x) for x in (data.get("packs") or [])
-                             if isinstance(x, dict)) if p is not None]
-        return Update(
-            version=version,
-            page=str(data.get("page") or f"https://github.com/{repo}/releases"),
-            notes=str(data.get("notes") or ""),
-            pan=str(data.get("pan") or ""),
-            mirrors=tuple(data.get("mirrors") or MIRRORS),
-            packs=packs,
-        )
-    return None
+        ver = _ver(upd.version)
+        if best is None or (ver is not None and (best_ver is None or ver > best_ver)):
+            best, best_ver = upd, ver
+    return best
+
+
+def _update_of(data: dict, repo: str) -> Update | None:
+    """把清单 dict 转成 Update；版本号缺失返回 None。"""
+    version = str(data.get("version") or "").strip()
+    if not version:
+        return None
+    packs = [p for p in (_pack_of(x) for x in (data.get("packs") or [])
+                         if isinstance(x, dict)) if p is not None]
+    return Update(
+        version=version,
+        page=str(data.get("page") or f"https://github.com/{repo}/releases"),
+        notes=str(data.get("notes") or ""),
+        pan=str(data.get("pan") or ""),
+        mirrors=tuple(data.get("mirrors") or MIRRORS),
+        packs=packs,
+    )
 
 
 def github_latest(repo: str, timeout: float = TIMEOUT) -> Update | None:
@@ -220,13 +247,27 @@ def pick_pack(upd: Update, current: str = __version__) -> Pack | None:
     return None
 
 
+def _is_repo_base(prefix: str) -> bool:
+    """镜像前缀是「仓库根」型（jsDelivr / raw）还是「host 代理」型。
+
+    前者拼相对路径（`update/packs/x.zip`），后者拼完整 GitHub URL。
+    两类型混拼出来的地址一定 404，白白多等一轮超时。
+    """
+    return "raw.githubusercontent.com" in prefix or "/gh/" in prefix
+
+
 def pack_urls(pack: Pack, upd: Update) -> list[str]:
-    """镜像前缀重写 + 原始地址兜底，去重。"""
+    """按镜像拼出候选下载地址，去重。"""
+    base = (pack.url or "").strip()
+    if not base:
+        return []
+    mirrors = list(upd.mirrors or MIRRORS)
+    if "://" in base:                        # 绝对地址：host 前缀 + 直连
+        candidates = [m + base for m in mirrors if not _is_repo_base(m)] + [base]
+    else:                                    # 仓库内相对路径：只能拼仓库根
+        candidates = [m + base for m in mirrors if _is_repo_base(m)]
     out: list[str] = []
-    for prefix in (upd.mirrors or MIRRORS):
-        url = (prefix + pack.url) if prefix else pack.url
+    for url in candidates:
         if url not in out:
             out.append(url)
-    if pack.url not in out:
-        out.append(pack.url)
     return out
