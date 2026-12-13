@@ -17,6 +17,7 @@ class Animator:
         self._state_elapsed = 0.0
         self._duration: float | None = None
         self._after: Callable[[], None] | None = None
+        self.state_ms: dict[str, int] = {}   # 皮肤级帧间隔覆盖（优先级最高）
 
     def set_state(self, state: str, duration_ms: int | None = None,
                   after: Callable[[], None] | None = None) -> None:
@@ -42,9 +43,16 @@ class Animator:
 
     @property
     def phase(self) -> int:
-        ms = STATE_MS.get(self.state) or (
-            self.idle_frame_ms if self.state == "idle" else self.frame_ms)
+        ms = (self.state_ms.get(self.state) or STATE_MS.get(self.state)
+              or (self.idle_frame_ms if self.state.startswith("idle") else self.frame_ms))
         return int(self._elapsed // ms)
+
+    @property
+    def remaining_ms(self) -> float:
+        """当前定时动作还剩多少毫秒（排队下一段动画用）。"""
+        if self._duration is None:
+            return 0.0
+        return max(0.0, self._duration - self._state_elapsed)
 
     @property
     def progress(self) -> float:
