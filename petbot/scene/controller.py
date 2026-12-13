@@ -110,6 +110,16 @@ class SceneConfig:
     PPT 演示都能认出来。停帧期间只保留一个 0.5s 的查询，CPU 归零；
     壁纸窗口不撤，退出全屏直接接着画（DIB 内容一直在，见 `_blit`）。"""
 
+    host_fallback: bool = True
+    """桌面树挂不上时，是否允许最后一级兜底（独立顶层窗口 + 图标挖洞）。
+
+    2026-12-13 实测：部分 Win10 机器上桌面图标层自己把壁纸画成不透明的，
+    WorkerW / DefView 里挂什么都是「挂载成功、屏幕零像素」，只有顶层窗口
+    能看见。打开这个开关会牺牲一点观感（图标那一格是挖出来的洞），换来
+    「自适应壁纸确实显示」；关掉则只挂桌面树，挂不上就不显示壁纸层，
+    宠物本体不受影响。
+    """
+
     watchdog_s: float = 2.0
     """稳态下每隔几秒强制整屏 repaint 一次。
 
@@ -314,9 +324,12 @@ class SceneRunner:
         # Windows 默认的定时器精度是 15.6ms，`time.sleep(0.0625)` 实际睡 ~68ms，
         # 16fps 会被拖到 12fps 左右，浪就又开始一顿一顿。
         # timeBeginPeriod(1) 把精度提到 1ms —— 这是唯一有效的办法。（在外层 _run 里）
-        layer = WallpaperLayer(self.rect, logger=log)
+        layer = WallpaperLayer(self.rect, logger=log,
+                               allow_toplevel=self.cfg.host_fallback)
         if not layer.create():
             raise RuntimeError("壁纸层创建失败")
+        # 顶层兜底模式要在图标格子处挖洞，否则会把桌面图标整片盖住。
+        layer.set_holes_source(lambda: _icon_rects(self.rect))
         self._layer_gen = layer.generation
         try:
             if self.theme.kind == "moon":
@@ -431,7 +444,9 @@ class SceneRunner:
             raise RuntimeError(str(exc)) from exc
         finally:
             try:
-                layer.close()
+                # 场景结束（退出 / 关壁纸）→ 让 Explorer 重画壁纸，
+                # 否则桌面会一直挂着桌宠的最后一帧。
+                layer.close(repaint_desktop=True)
             except Exception:                        # noqa: BLE001
                 pass
 
