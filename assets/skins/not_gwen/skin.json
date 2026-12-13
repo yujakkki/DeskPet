@@ -1,0 +1,52 @@
+{
+  "label": "Not Gwen",
+  "carry": "side",
+  "carry_side": {
+    "x": 101,
+    "y": 109,
+    "size": 52
+  },
+  "render_scale": 1.5,
+  "frame_ms": 87,
+  "idle_frame_ms": 87,
+  "idle_frames": 24,
+  "frames": {
+    "idle": 24,
+    "idle_a": 24,
+    "idle_b": 24,
+    "walk": 24,
+    "to_walk": 24,
+    "carry": 24,
+    "put": 24,
+    "tap": 24,
+    "tap_b": 24,
+    "angry": 24
+  },
+  "aliases": {
+    "pick": "carry",
+    "bump": "angry",
+    "peek": "idle_b"
+  },
+  "idle_alt": "idle_b",
+  "idle_alt_ms": [
+    8400,
+    10500
+  ],
+  "no_mirror_states": [
+    "idle",
+    "tap"
+  ],
+  "mirror_states": [
+    "tap",
+    "tap_b",
+    "angry"
+  ],
+  "state_frame_ms": {
+    "carry": 30,
+    "put": 30
+  },
+  "to_walk_frames": 4,
+  "static_states": [
+    "carry"
+  ]
+}
