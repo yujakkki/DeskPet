@@ -336,6 +336,25 @@ def content_half_width(state: str = "idle") -> int:
     return _content_half(_skin, state)
 
 
+@lru_cache(maxsize=32)
+def _content_top_px(skin: str, state: str) -> int:
+    path = skin_dir(skin) / f"{_alias(state)}_0.png"
+    if not path.is_file():
+        return 0
+    from PIL import Image
+    bbox = Image.open(path).getchannel("A").getbbox()
+    return bbox[1] if bbox else 0
+
+
+def content_top(state: str = "idle") -> int:
+    """精灵内容（头顶）距画布顶边的像素数，素材像素单位。
+
+    气泡挂点用它：画布顶部有一大截透明区（Not Gwen 约 54px，150% 后 81px），
+    挂窗口顶边会让气泡离脑袋很远（2026-12-13 用户报）。
+    """
+    return _content_top_px(_skin, state)
+
+
 @lru_cache(maxsize=4)
 def tray_pixmap() -> QPixmap:
     path = skin_dir() / "tray.png"

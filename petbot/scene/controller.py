@@ -35,6 +35,7 @@ from typing import Callable
 from PIL import Image, ImageChops
 
 from ..applog import log
+from ..desktop import host_probe
 from ..desktop.icons import DesktopIcons
 from ..desktop.wallpaper_layer import WallpaperLayer
 from ..desktop.win32defs import fullscreen_reason, is_fullscreen_active, set_dpi_awareness
@@ -321,6 +322,16 @@ class SceneRunner:
 
     def _run_once(self) -> None:
         set_dpi_awareness()
+        # 每次上屏前留一份环境指纹：桌面树/多屏/DPI/壁纸软件都在这一行里，
+        # 以后「某台机器没有海景」只发这行就能定位方向（state/env.json 同内容）。
+        try:
+            fp = host_probe.record_fingerprint(
+                {"rect": list(self.rect), "sea": self.cfg.sea,
+                 "sand": self.cfg.sand, "fps": self.cfg.fps,
+                 "host_fallback": self.cfg.host_fallback})
+            log("env", host_probe.describe_fingerprint(fp))
+        except Exception:                          # noqa: BLE001
+            pass
         # Windows 默认的定时器精度是 15.6ms，`time.sleep(0.0625)` 实际睡 ~68ms，
         # 16fps 会被拖到 12fps 左右，浪就又开始一顿一顿。
         # timeBeginPeriod(1) 把精度提到 1ms —— 这是唯一有效的办法。（在外层 _run 里）

@@ -71,6 +71,12 @@ def collect(settings: dict, stats: dict | None = None) -> str:
         tail = "（暂停中）" if scene_stats.get("paused") else ""
         head.append(f"- 场景单帧 {scene_stats.get('frame_ms', '?')}ms / "
                     f"已画 {scene_stats.get('frames', '?')} 帧{tail}")
+    # 桌面结构/多屏/DPI/壁纸软件：没有这一行，海景不显示的问题只能靠猜
+    try:
+        from .desktop import host_probe
+        head.append("- 桌面 " + host_probe.describe_fingerprint(host_probe.fingerprint()))
+    except Exception:                          # noqa: BLE001
+        pass
     return ("\n".join(head)
             + "\n\n### 日志尾巴\n\n```\n" + _log_tail() + "\n```\n")
 

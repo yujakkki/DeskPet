@@ -374,11 +374,17 @@ class DeskPetApp:
         self.bot.show_at(x, y)
 
     def _greet(self) -> None:
-        """角色出现 / 切换时报到：<角色名>报道！"""
+        """角色出现 / 切换时报到：优先用皮肤的 bubbles.greet，否则 <角色名>报道！"""
         from .ui import sprites as _sp
         name = getattr(self.bot, "_skin", "")
-        label = _sp.skin_meta(name).get("label") or name
-        self.bot.set_bubble(f"{label}报道！")
+        meta = _sp.skin_meta(name)
+        label = meta.get("label") or name
+        line = (meta.get("bubbles") or {}).get("greet")
+        self.bot.set_bubble(line or f"{label}报道！")
+        if _sp.has_state("intro"):
+            # 有开场动画的皮肤（Not Gwen 36 帧）先播完再进待机
+            self.bot.play("intro",
+                          _sp.state_frames("intro") * _sp.frame_ms("intro"))
 
     @staticmethod
     def _on_screen(x: int, y: int) -> bool:

@@ -398,9 +398,14 @@ class RobotWindow(QWidget):
             self._bubble_win._reposition()
 
     def _bubble_anchor(self) -> tuple[int, int]:
-        """气泡挂点：宠物窗口中线、头顶高度（Qt 逻辑坐标）。"""
+        """气泡挂点：宠物窗口中线、**头顶内容**高度（Qt 逻辑坐标）。
+
+        不能用窗口顶边：画布顶部有一大截透明区（Not Gwen 54px，150% 后 81px），
+        挂窗口顶边气泡会悬在离脑袋很远的地方（2026-12-13 用户报）。
+        """
+        head = self._sprite_y + round(_sp.content_top("idle") * self._f())
         return (self.x() + self.width() // 2,
-                self.y() + round(self._sprite_y / self._dpr))
+                self.y() + round(head / self._dpr))
 
     def moveEvent(self, e) -> None:
         super().moveEvent(e)
@@ -683,15 +688,23 @@ class RobotWindow(QWidget):
             self._on_context_menu(int(pos.x()), int(pos.y()))
         event.accept()
 
+    def _bubble_text(self, kind: str, default: str) -> str:
+        """皮肤自定义气泡文案（skin.json 的 bubbles.greet / bubbles.anger）。
+
+        没有配置的皮肤（猫 / 牛仔 / 浮空机器人）一律走默认文案。
+        """
+        lines = _sp.skin_meta(self._skin).get("bubbles") or {}
+        return lines.get(kind) or default
+
     def _role_report(self) -> str:
         label = _sp.skin_meta(self._skin).get("label") or self._skin
-        return f"{label}报道！"
+        return self._bubble_text("greet", f"{label}报道！")
 
     def _on_click(self) -> None:
         """左键：气泡彩蛋（2/5 次）+ tap；出现「干啥？」时播 anger。"""
         import time
-        if self.anim.state == "angry":
-            return                     # 怒气不可打断：播完前点什么都不响应
+        if self.anim.state in ("angry", "intro"):
+            return                     # 怒气 / 开场动画不可打断：播完前点什么都不响应
         now = time.monotonic()
         self._clicks = [t for t in self._clicks if now - t <= 4.0]
         self._clicks.append(now)
@@ -700,7 +713,8 @@ class RobotWindow(QWidget):
         level = 2 if c2 >= 5 else 1 if c1 >= 2 else 0
         if level > self._click_level:
             self._click_level = level
-            msg = {1: self._role_report(), 2: "干啥？"}[level]
+            msg = {1: self._role_report(),
+                   2: self._bubble_text("anger", "干啥？")}[level]
             self.set_bubble(msg)
             if level == 2:
                 self._play_anger()     # 「干啥？」这个特殊状态 → 整段 anger

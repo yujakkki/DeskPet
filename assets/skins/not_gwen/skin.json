@@ -20,7 +20,8 @@
     "put": 24,
     "tap": 24,
     "tap_b": 24,
-    "angry": 24
+    "angry": 24,
+    "intro": 36
   },
   "aliases": {
     "pick": "carry",
@@ -48,5 +49,9 @@
   "to_walk_frames": 4,
   "static_states": [
     "carry"
-  ]
+  ],
+  "bubbles": {
+    "greet": "混乱将随后而至！",
+    "anger": "我一个红怒Q 。。。"
+  }
 }

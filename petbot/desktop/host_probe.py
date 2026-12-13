@@ -29,12 +29,14 @@ from __future__ import annotations
 
 import ctypes
 import json
+import sys
 import time
 from ctypes import wintypes
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from .win32defs import HWND_BOTTOM, HWND_TOP, WNDENUMPROC, user32
+from .win32defs import (HWND_BOTTOM, HWND_TOP, MONITORENUMPROC, MONITORINFO,
+                        WNDENUMPROC, user32)
 from .window_host import (
     DEFVIEW_CLASS, LISTVIEW_CLASS, SMTO_NORMAL, WM_SPAWN_WORKER, WORKERW_CLASS,
     DesktopHostUnavailable, class_name, find_child, find_desktop_layers,
@@ -529,10 +531,234 @@ def refresh_desktop_wallpaper(logger=None) -> bool:
     return ok
 
 
+# ---------------------------------------------------------------- 环境指纹
+
+def _monitors() -> list[dict]:
+    """每块屏的物理矩形 + 工作区 + 各自的 DPI。
+
+    2026-12-13 的 `-1920` 事件说明：只看一块屏会漏掉「壁纸层被算到另一块屏」
+    这种错位，所以这里把**每块**屏都记下来，主屏放第一个。
+    """
+    out: list[dict] = []
+    shcore = None
+    try:
+        shcore = ctypes.windll.shcore
+        shcore.GetDpiForMonitor.argtypes = [wintypes.HANDLE, ctypes.c_int,
+                                            ctypes.POINTER(wintypes.UINT),
+                                            ctypes.POINTER(wintypes.UINT)]
+    except Exception:                              # noqa: BLE001
+        shcore = None
+
+    @MONITORENUMPROC
+    def cb(hmon, _hdc, _rc, _data):
+        info = MONITORINFO()
+        info.cbSize = ctypes.sizeof(MONITORINFO)
+        if not user32.GetMonitorInfoW(hmon, ctypes.byref(info)):
+            return True
+        m, w = info.rcMonitor, info.rcWork
+        dpi = 0
+        if shcore is not None:
+            x, y = wintypes.UINT(0), wintypes.UINT(0)
+            try:
+                if shcore.GetDpiForMonitor(hmon, 0, ctypes.byref(x),
+                                           ctypes.byref(y)) == 0:
+                    dpi = int(x.value)
+            except Exception:                      # noqa: BLE001
+                dpi = 0
+        out.append({
+            "rect": [m.left, m.top, m.right, m.bottom],
+            "work": [w.left, w.top, w.right, w.bottom],
+            "primary": bool(info.dwFlags & 1),
+            "dpi": dpi,
+            "scale": round(dpi / 96.0, 2) if dpi else 0,
+        })
+        return True
+
+    try:
+        user32.EnumDisplayMonitors(None, None, cb, 0)
+    except Exception:                              # noqa: BLE001
+        return out
+    out.sort(key=lambda d: (not d["primary"], d["rect"][0]))
+    return out
+
+
+def _windows() -> dict:
+    info: dict = {"platform": "", "build": "", "edition": "", "display": ""}
+    try:
+        import platform as _pf
+        info["platform"] = _pf.platform()
+    except Exception:                              # noqa: BLE001
+        pass
+    try:
+        v = sys.getwindowsversion()
+        info["build"] = f"{v.major}.{v.minor}.{v.build}"
+    except Exception:                              # noqa: BLE001
+        pass
+    try:
+        import winreg
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE,
+                            r"SOFTWARE\Microsoft\Windows NT\CurrentVersion") as key:
+            for name, field_ in (("ProductName", "edition"),
+                                 ("DisplayVersion", "display"),
+                                 ("CurrentBuildNumber", "build")):
+                try:
+                    info[field_] = str(winreg.QueryValueEx(key, name)[0])
+                except OSError:
+                    pass
+    except OSError:
+        pass
+    return info
+
+
+def _shell() -> dict:
+    out: dict = {"explorer_pid": 0, "taskbar": False, "taskbar_rect": [],
+                 "progman_owner": ""}
+    try:
+        tray = user32.FindWindowW("Shell_TrayWnd", None)
+        if tray:
+            out["taskbar"] = True
+            out["explorer_pid"] = _pid_of(tray)
+            r = wintypes.RECT()
+            if user32.GetWindowRect(tray, ctypes.byref(r)):
+                out["taskbar_rect"] = [r.left, r.top, r.right, r.bottom]
+    except Exception:                              # noqa: BLE001
+        pass
+    return out
+
+
+def _wallpaper() -> dict:
+    """当前壁纸与显示方式：幻灯片/聚焦会让「重设壁纸」的行为不一样。"""
+    out: dict = {"path": current_wallpaper_path(), "style": "", "tile": "",
+                 "background_type": ""}
+    try:
+        import winreg
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER,
+                            r"Control Panel\Desktop") as key:
+            for name, field_ in (("WallpaperStyle", "style"),
+                                 ("TileWallpaper", "tile")):
+                try:
+                    out[field_] = str(winreg.QueryValueEx(key, name)[0])
+                except OSError:
+                    pass
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER,
+                            r"Software\Microsoft\Windows\CurrentVersion\Explorer\Wallpapers") as key:
+            try:
+                bt = int(winreg.QueryValueEx(key, "BackgroundType")[0])
+                out["background_type"] = {0: "image", 1: "solid", 2: "slideshow",
+                                          3: "spotlight"}.get(bt, str(bt))
+            except OSError:
+                pass
+    except OSError:
+        pass
+    return out
+
+
+def _app() -> dict:
+    try:
+        from .. import __version__ as ver
+    except Exception:                              # noqa: BLE001
+        ver = ""
+    return {
+        "version": ver,
+        "python": getattr(sys, "version", "").split()[0],
+        "exe": sys.executable,
+        "frozen": bool(getattr(sys, "frozen", False)),
+        "cwd": str(Path.cwd()),
+        "admin": _is_admin(),
+    }
+
+
+def _is_admin() -> bool:
+    try:
+        return bool(ctypes.windll.shell32.IsUserAnAdmin())
+    except Exception:                              # noqa: BLE001
+        return False
+
+
+def fingerprint(extra: dict | None = None) -> dict:
+    """这台机器的一次「环境身份证」。
+
+    目的：以后有人报「我这儿没有海景」，只要发这一行，就能区分是
+    桌面树不同、第三方壁纸软件抢层、多屏偏移，还是 DPI/缩放问题，
+    不用来回要截图。任何一项失败都不抛异常。
+    """
+    data: dict = {"app": _app(), "os": _windows()}
+    try:
+        data["monitors"] = _monitors()
+    except Exception:                              # noqa: BLE001
+        data["monitors"] = []
+    try:
+        rep = probe_desktop()
+        data["desktop"] = {
+            "mode": "raised" if rep.raised else "classic",
+            "progman": f"0x{rep.progman:X}",
+            "defview": f"0x{rep.defview:X}",
+            "workers": len(rep.workers),
+            "eligible": len(rep.eligible_workers),
+            "foreign": [f"{name}(pid={pid})" for pid, name in rep.foreign_owners],
+            "list": [w.to_dict() for w in rep.workers[:12]],
+            "pref": load_preference(),
+        }
+    except Exception as exc:                       # noqa: BLE001
+        data["desktop"] = {"error": repr(exc)}
+    try:
+        data["shell"] = _shell()
+    except Exception:                              # noqa: BLE001
+        data["shell"] = {}
+    try:
+        data["wallpaper"] = _wallpaper()
+    except Exception:                              # noqa: BLE001
+        data["wallpaper"] = {}
+    if extra:
+        data["scene"] = dict(extra)
+    return data
+
+
+def describe_fingerprint(fp: dict) -> str:
+    """压成一行，塞进场景日志 / 反馈报告。"""
+    app = fp.get("app") or {}
+    os_ = fp.get("os") or {}
+    desks = fp.get("desktop") or {}
+    shell = fp.get("shell") or {}
+    wall = fp.get("wallpaper") or {}
+    mons = fp.get("monitors") or []
+    mon_s = " ".join(
+        f"[{','.join(str(v) for v in m['rect'])}]{'*' if m.get('primary') else ''}"
+        f"@{m.get('scale') or '?'}x" for m in mons) or "?"
+    foreign = ",".join(desks.get("foreign") or []) or "-"
+    name = Path(wall.get("path", "")).name or "-"
+    return (
+        f"{os_.get('edition') or 'Windows'} {os_.get('display', '')} "
+        f"build={os_.get('build', '?')} | v{app.get('version') or '?'} "
+        f"py{app.get('python', '?')} admin={int(bool(app.get('admin')))} | "
+        f"屏 {len(mons)} {mon_s} | mode={desks.get('mode', '?')} "
+        f"workers={desks.get('workers', '?')}/{desks.get('eligible', '?')} "
+        f"foreign={foreign} pref={desks.get('pref') or '-'} | "
+        f"壁纸={name}({wall.get('background_type') or '?'}) "
+        f"taskbar={int(bool(shell.get('taskbar')))}"
+    )
+
+
+def record_fingerprint(extra: dict | None = None) -> dict:
+    """落盘：`state/env.json`（覆盖）+ `logs/desktop-*.jsonl` 追加一条。"""
+    fp = fingerprint(extra)
+    try:
+        path = Path(__file__).resolve().parents[2] / "state" / "env.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(fp, ensure_ascii=False, indent=2),
+                        encoding="utf-8")
+    except OSError:
+        pass
+    record_event("fingerprint", env=fp)
+    return fp
+
+
 __all__ = [
     "DesktopReport", "HostPlan", "WorkerWInfo", "current_wallpaper_path",
-    "ensure_wallpaper_worker", "find_workerw_pair", "insert_above_desktop",
+    "describe_fingerprint", "ensure_wallpaper_worker", "fingerprint",
+    "find_workerw_pair", "insert_above_desktop",
     "load_preference", "plan_strategies", "preference_path", "probe_desktop",
-    "record_event", "record_plan", "record_report", "refresh_desktop_wallpaper",
-    "request_workerw", "save_preference", "top_level_windows",
+    "record_event", "record_fingerprint", "record_plan", "record_report",
+    "refresh_desktop_wallpaper", "request_workerw", "save_preference",
+    "top_level_windows",
 ]
