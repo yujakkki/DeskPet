@@ -1,8 +1,8 @@
 {
-  "version": "1.2.6",
-  "released": "2026-12-12",
-  "notes": "修复更新链路：清单多源并发取最新版本（CDN 缓存旧清单时不再漏更新）；装好即问重启，修掉下载中误弹重启框；下载超时降到 10s、镜像按类型拼接，增量包下载更快",
-  "page": "https://github.com/yujakkki/DeskPet/releases/tag/v1.2.6",
+  "version": "1.2.7",
+  "released": "2026-12-13",
+  "notes": "壁纸层挂载重写：经典桌面先发 0x052C 把 Explorer 改造成「图标 WorkerW + 壁纸 WorkerW」结构，宿主只认 explorer.exe 的 WorkerW、避开第三方壁纸软件层；挂上后做像素级可见性自检，父窗口被销毁/易主时整窗重建；退出时重设系统壁纸，桌面不再残留最后一帧；新增 tools/probe_desktop.py 一键诊断",
+  "page": "https://github.com/yujakkki/DeskPet/releases/tag/v1.2.7",
   "pan": "https://pan.quark.cn/s/50e9ee2644c9?pwd=PKvk",
   "mirrors": [
     "https://ghproxy.net/https://raw.githubusercontent.com/yujakkki/DeskPet/master/",
@@ -14,25 +14,39 @@
   "packs": [
     {
       "kind": "delta",
-      "base": "1.2.3",
-      "url": "update/packs/DeskPet-1.2.6-delta-1.2.3.zip",
-      "size": 69534,
-      "sha256": "883d44f08b3f01fb1cc9d0affae7590e589809a8b4e8be31ae2af58291e4b684",
-      "deletes": []
+      "base": "1.2.5",
+      "url": "update/packs/DeskPet-1.2.7-delta-1.2.5.zip",
+      "size": 5724083,
+      "sha256": "88a4faa4c315a7f96692f81e33606cc638caf15d531e7df6f2bc259af3f25ef8",
+      "deletes": [
+        "petbot/ui/_easter.py"
+      ]
     },
     {
       "kind": "delta",
-      "base": "1.2.5",
-      "url": "update/packs/DeskPet-1.2.6-delta.zip",
-      "size": 22877,
-      "sha256": "2f0c931008b3d915541d3f200033933185c329dd7cd0914e45b9ed117c0e6968",
-      "deletes": []
+      "base": "1.2.3",
+      "url": "update/packs/DeskPet-1.2.7-delta-1.2.3.zip",
+      "size": 5734122,
+      "sha256": "bb4e578a15042a2bc4b74195483efcd11014c5bd3a77bbb98757db68c6cb891c",
+      "deletes": [
+        "petbot/ui/_easter.py"
+      ]
+    },
+    {
+      "kind": "delta",
+      "base": "1.2.6",
+      "url": "update/packs/DeskPet-1.2.7-delta.zip",
+      "size": 5706102,
+      "sha256": "35e1e7fe803abacc3974453f5a0531b70ed6a2c43b3db93dc371bf8eb770bc38",
+      "deletes": [
+        "petbot/ui/_easter.py"
+      ]
     },
     {
       "kind": "code",
-      "url": "https://github.com/yujakkki/DeskPet/releases/download/v1.2.6/DeskPet-1.2.6-code.zip",
-      "size": 20601337,
-      "sha256": "f881b6c95e2f55f2dcc8a2bffab5d3bfa978f6f0d6ef309738c2f1a5063b8434"
+      "url": "https://github.com/yujakkki/DeskPet/releases/download/v1.2.7/DeskPet-1.2.7-code.zip",
+      "size": 26246067,
+      "sha256": "6a6c5a1f42d76bf9a2711513c770777339c665aeb0303f5e80a812198349e4f2"
     }
   ]
 }
