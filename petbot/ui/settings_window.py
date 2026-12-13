@@ -662,26 +662,38 @@ class SkinCard(QAbstractButton):
         self._pm = pm
         self.setCheckable(True)
         self.setChecked(checked)
-        self.setFixedSize(142, 154)
+        self.setFixedSize(108, 154)
         self.setCursor(Qt.PointingHandCursor)
 
     def paintEvent(self, _e) -> None:
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing, False)
         if self.isChecked():
-            pixel_rect(p, 0, 0, 142, 154,
+            pixel_rect(p, 0, 0, 108, 154,
                        [(0, DEEP), (3, WOOD), (5, LINE), (7, GROUND)])
         else:
-            pixel_rect(p, 0, 0, 142, 154,
+            pixel_rect(p, 0, 0, 108, 154,
                        [(0, LINE), (2, WOOD), (3, GROUND)])
         if self._pm is not None and not self._pm.isNull():
-            p.drawPixmap((142 - self._pm.width()) // 2, 12, self._pm)
+            p.drawPixmap((108 - self._pm.width()) // 2, 12, self._pm)
         if self.isChecked():                      # 右上角粗阶梯勾
-            p.fillRect(112, 6, 22, 22, QColor(WOOD))
+            p.fillRect(76, 6, 22, 22, QColor(WOOD))
             p.setPen(QPen(QColor(PAPER), 5, Qt.SolidLine, Qt.FlatCap, Qt.MiterJoin))
-            p.drawPolyline([QPoint(117, 17), QPoint(122, 23), QPoint(131, 10)])
-        img = text_image(self._label, DEEP, 12, 2)
-        p.drawImage((142 - img.width()) // 2, 112, img)
+            p.drawPolyline([QPoint(81, 17), QPoint(86, 23), QPoint(95, 10)])
+        # 标题 10px 网格 ×2 = 20px/字；卡内可用宽 ~96（两侧各 6px 边框）
+        img = text_image(self._label, DEEP, 10, 2)
+        if img.width() <= 96:
+            p.drawImage((108 - img.width()) // 2, 112, img)
+        else:                                     # 长名字折两行（浮空/机器人、Not/Gwen）
+            if " " in self._label:
+                head, tail = self._label.split(" ", 1)
+            elif len(self._label) >= 5:
+                head, tail = self._label[:len(self._label) - 3], self._label[len(self._label) - 3:]
+            else:
+                head, tail = self._label[:1], self._label[1:]
+            for n, part in enumerate((head, tail)):
+                line = text_image(part, DEEP, 10, 2)
+                p.drawImage((108 - line.width()) // 2, 104 + n * 20, line)
 
 
 class PageSkin(QWidget):
@@ -698,7 +710,7 @@ class PageSkin(QWidget):
         v.setSpacing(0)
         row = QHBoxLayout()
         row.setContentsMargins(0, 4, 0, 0)
-        row.setSpacing(10)
+        row.setSpacing(8)          # 4 张卡 ×108 + 3×8 = 456，正好等于内容区宽度
         self._cards: list[SkinCard] = []
         for i, (sid, _path) in enumerate(sp.skins()):
             meta = sp.skin_meta(sid)
