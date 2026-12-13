@@ -10,6 +10,7 @@ focus from the desktop - clicking the robot must not bring anything forward.
 from __future__ import annotations
 
 import math
+import random
 import sys
 
 from PySide6.QtCore import QPointF, Qt, QTimer, QSize
@@ -22,7 +23,7 @@ if sys.platform == "win32":
 
 from .animator import Animator
 from . import sprites as _sp
-from .sprites import (BASE_SCALE, HELD_BOTTOM, HELD_TOP, foot_px, frame_pixmap,
+from .sprites import (BASE_SCALE, HELD_TOP, foot_px, frame_pixmap,
                       sprite_size)
 
 TICK_MS = 16
@@ -200,6 +201,8 @@ class SpeechBubble(QWidget):
 
 
 class RobotWindow(QWidget):
+    IDLE_ALT_RANGE = (4200, 5400)   # 待机轮播间隔（带抖动，不机械）
+
     def __init__(self, scale: int = 3, speed: float = 420.0, frame_ms: int = 110,
                  idle_frame_ms: int = 260, skin: str = "saucer"):
         super().__init__(None)
@@ -207,19 +210,15 @@ class RobotWindow(QWidget):
         self.speed = float(speed)
         self._dpr = screen_dpr()
         self.anim = Animator(frame_ms, idle_frame_ms)
+        self._base_frame_ms = frame_ms        # 全局设置值，换皮肤时回退
+        self._base_idle_ms = idle_frame_ms
+        self._skin_scale = 1.0                # 皮肤自带显示倍率（skin.json render_scale）
+        self._start_hold = False              # to_walk 起步过渡期间原地不动
         self._held_top_row = HELD_TOP
-        self.set_skin(skin)
-        w, h = sprite_size(self.scale)
-        self._sprite_w, self._sprite_h = w, h
-        # Icon sits directly on top of the head: no overlap, nothing hidden.
+        self._held_side: tuple[int, int] | None = None   # 侧挂：图标左上角（精灵本地像素）
         self._sprite_y = self.HELD_SIZE
-        self._foot_offset = self._sprite_y + foot_px(self.scale)  # icon strip + foot line
-        win_w = max(w, self.HELD_SIZE)
-        win_h = h + self.HELD_SIZE + round(8 * self._f())
-        self._win_w, self._win_h = win_w, win_h
-        # Qt 的窗口尺寸是逻辑像素；内部布局和绘制全部按物理像素。
-        self.setFixedSize(max(1, round(win_w / self._dpr)),
-                          max(1, round(win_h / self._dpr)))
+        self.set_skin(skin)          # 皮肤决定搬运挂点：头顶 / 机腹 / 侧挂
+        self._apply_layout()
         self.setAttribute(Qt.WA_TranslucentBackground, True)
         self.setAttribute(Qt.WA_ShowWithoutActivating, True)
         # 不用 WindowStaysOnTopHint：桌宠只该压在桌面图标上面，
@@ -284,18 +283,52 @@ class RobotWindow(QWidget):
         self._z_timer.start()
         self._update_mask()
 
+    def _apply_layout(self) -> None:
+        """按体型 + 皮肤搬运挂点算窗口几何。
+
+        侧挂皮肤（鳄鱼）的图标伸到 128 画布外面，窗口必须**左右对称**加宽：
+        朝左镜像时图标换到另一边，同样需要那块地方，否则会被窗口裁掉。
+        精灵始终居中，`_place` 用精灵中心锚脚点，加宽不会让人物整体偏移。
+        """
+        w, h = sprite_size(self._vis_scale())
+        self._sprite_w, self._sprite_h = w, h
+        f = self._f()
+        over = 0
+        if self._held_side is not None:
+            right = round(self._held_side[0] * f) + self._held_px() - w
+            left = round(-self._held_side[0] * f)
+            over = max(0, right, left)
+        win_w = max(w + 2 * over, self.HELD_SIZE)
+        win_h = h + self.HELD_SIZE + round(8 * f)
+        self._win_w, self._win_h = win_w, win_h
+        self._sprite_x = (win_w - w) // 2
+        self._foot_offset = self._sprite_y + foot_px(self._vis_scale())
+        # Qt 的窗口尺寸是逻辑像素；内部布局和绘制全部按物理像素。
+        self.setFixedSize(max(1, round(win_w / self._dpr)),
+                          max(1, round(win_h / self._dpr)))
+
     def _update_mask(self) -> None:
         """Only the robot's own pixels eat mouse clicks, not the empty strip
         below its feet - otherwise右键桌面 near the pet would grab it.
 
-        飞碟的图标挂在机腹下方、会压到脚下那条线以外，所以提着图标时
-        mask 必须跟着放宽，否则图标直接被裁掉。
+        侧挂后窗口比画布宽，左右两截是全透明的：mask 只给「精灵整条 + 图标
+        矩形（含落位粒子外扩）」，不让透明带抢桌面右键。
         """
         bottom = self._foot_offset
-        if self._held is not None or self._carry_fx is not None:
-            bottom = max(bottom, self._sprite_y + round(HELD_BOTTOM * self._f()))
+        held = self._held is not None or self._carry_fx is not None
+        if held:
+            hx, hy, hs = self._held_draw_rect()
+            pad = round(10 * self._f())
+            bottom = max(bottom, hy + hs + pad)
         mask_bottom = min(max(1, round(bottom / self._dpr)), self.height())
-        self.setMask(QRegion(0, 0, self.width(), mask_bottom))
+        region = QRegion(round(self._sprite_x / self._dpr), 0,
+                         max(1, round(self._sprite_w / self._dpr)), mask_bottom)
+        if held:
+            pad = round(40 * self._f())          # 粒子最远约 35px，留点余量
+            region += QRegion(round((hx - pad) / self._dpr), round((hy - pad) / self._dpr),
+                              max(1, round((hs + 2 * pad) / self._dpr)),
+                              max(1, round((hs + 2 * pad) / self._dpr)))
+        self.setMask(region)
 
     # ---------- geometry ----------
     def show_at(self, x: float, y: float) -> None:
@@ -358,7 +391,8 @@ class RobotWindow(QWidget):
         return self.speed * self._dpr
 
     def _place(self) -> None:
-        self.move(round((self._foot.x() - self._sprite_w / 2) / self._dpr),
+        # 脚点锚在精灵中心（不是窗口中心）：侧挂皮肤窗口更宽，用窗口中心会整体偏右。
+        self.move(round((self._foot.x() - (self._sprite_x + self._sprite_w / 2)) / self._dpr),
                   round((self._foot.y() - self._foot_offset) / self._dpr))
         if hasattr(self, "_bubble_win"):
             self._bubble_win._reposition()
@@ -388,15 +422,7 @@ class RobotWindow(QWidget):
         if scale == self.scale:
             return
         self.scale = scale
-        w, h = sprite_size(scale)
-        self._sprite_w, self._sprite_h = w, h
-        self._sprite_y = self.HELD_SIZE
-        self._foot_offset = self._sprite_y + foot_px(scale)
-        win_w = max(w, self.HELD_SIZE)
-        win_h = h + self.HELD_SIZE + round(8 * self._f())
-        self._win_w, self._win_h = win_w, win_h
-        self.setFixedSize(max(1, round(win_w / self._dpr)),
-                          max(1, round(win_h / self._dpr)))
+        self._apply_layout()
         self._apply_held_size()  # 正提着图标时跟随新体型重采样
         self._update_mask()      # 必须重算，否则旧 mask 会把新身体裁掉
         self._place()
@@ -427,14 +453,34 @@ class RobotWindow(QWidget):
             self._facing = 1
         elif dx < -1:
             self._facing = -1
+        moving = "carry" if self._held is not None else "walk"
+        if self.anim.state.startswith("idle") and _sp.has_state("to_walk"):
+            # 起步过渡（Not Gwen）：先原地播完 to_walk 再位移，播完由回调切状态
+            self._start_hold = True
+            self.anim.set_state(
+                "to_walk", _sp.to_walk_frames() * self.anim.frame_ms,
+                after=self._begin_move)
+        else:
+            self._start_hold = False
+            self.anim.set_state(moving)
+
+    def _begin_move(self) -> None:
+        """to_walk 播完：落回走路状态，从这一刻开始真正位移。"""
+        self._start_hold = False
+        self._elapsed = 0.0
         self.anim.set_state("carry" if self._held is not None else "walk")
 
     def is_walking(self) -> bool:
         return self._target is not None
 
     def play(self, state: str, duration_ms: int, after=None) -> None:
-        if state == "put" and self._held is not None:
-            self._emit_sparks()
+        # 皮肤可以对某状态定帧间隔（Not Gwen carry/put 45ms）或最短时长
+        per = _sp.state_frame_ms(state)
+        if per:
+            duration_ms = _sp.state_frames(state) * per
+        override = _sp.state_ms(state)
+        if override:
+            duration_ms = max(duration_ms, override)
         self.anim.set_state(state, duration_ms, after)
 
     def _arrive(self) -> None:
@@ -448,7 +494,7 @@ class RobotWindow(QWidget):
 
     def _tick(self) -> None:
         dt = TICK_MS
-        if self._target is not None:
+        if self._target is not None and not self._start_hold:
             if self._eased:
                 self._elapsed += dt
                 p = min(1.0, self._elapsed / self._dur) if self._dur > 0 else 1.0
@@ -473,7 +519,30 @@ class RobotWindow(QWidget):
         self.step_carry_fx(dt)
         self.step_sparks(dt)
         self.anim.tick(dt)
+        self._tick_idle_alt(dt)
         self.update()
+
+    def _tick_idle_alt(self, dt_ms: float) -> None:
+        """待机轮播：idle_a / idle_b 隔 4.2~5.4s 换一次。
+
+        只在走动、搬运、定时动作都没有、状态确实是待机时计时；
+        切状态就把计时归零，否则刚从走路停下就马上换待机，看着像抖一下。
+        """
+        if self.anim.state != self._idle_seen:
+            self._idle_seen = self.anim.state
+            self._idle_hold = 0.0
+            if self.anim.state in ("idle", "idle_b"):
+                self._idle_variant = self.anim.state      # 留着给点击选 tap 变体
+        if (not self._idle_alt or self._target is not None or self._held is not None
+                or self.anim.busy() or not self.anim.state.startswith("idle")):
+            self._idle_hold = 0.0
+            return
+        self._idle_hold += dt_ms
+        if self._idle_hold < self._idle_alt_at:
+            return
+        self._idle_hold = 0.0
+        self._idle_alt_at = random.randint(*self._idle_alt_range)
+        self.anim.set_state(self._idle_alt if self.anim.state == "idle" else "idle")
 
     def step_carry_fx(self, dt_ms: float) -> None:
         """推进「吸入 / 放进文件夹」过渡；预览工具没有事件循环时手动调用。"""
@@ -495,9 +564,10 @@ class RobotWindow(QWidget):
         """图标落进文件夹时从光束底部弹 9 颗不透明像素，寿命在走人之前结束。"""
         self._spark_seed += 1
         seed = self._spark_seed
-        base_x = self._win_w / 2
-        # 从图标下缘往外炸：放在图标中间会像贴图噪点
-        base_y = self._held_top() + (self._held.height() if self._held else 0)
+        # 从图标下缘往外炸：侧挂时喷发点跟着图标走，别从肚子中间冒
+        hx, hy, hs = self._held_draw_rect()
+        base_x = hx + hs / 2
+        base_y = hy + hs
         for i in range(10):
             def rnd(n):
                 v = (math.sin((seed * 97 + i * 31 + n) * 12.9898) * 43758.5453) % 1.0
@@ -539,9 +609,21 @@ class RobotWindow(QWidget):
         """callback(screen_x, screen_y) - a right-click without a real drag."""
         self._on_context_menu = callback
 
+    def mouseDoubleClickEvent(self, event) -> None:
+        """快速连点的第二下会被 Qt 派成「双击事件」，不走 mousePressEvent。
+
+        不并进同一套计数的话，快速点三下最多只数到 1~2 下，anger 永远不触发
+        （2026-12-12 用户报「连点三下 anger 不播」的根因）。
+        """
+        if event.button() == Qt.LeftButton:
+            self._on_click()
+            event.ignore()
+            return
+        super().mouseDoubleClickEvent(event)
+
     def mousePressEvent(self, event) -> None:
         if event.button() == Qt.LeftButton:
-            self._count_click()          # 左键连点彩蛋，不影响原有右键拖拽/菜单
+            self._on_click()             # 连点彩蛋 + tap / anger，不影响右键拖拽/菜单
             event.ignore()
             return
         if event.button() != Qt.RightButton:
@@ -605,24 +687,47 @@ class RobotWindow(QWidget):
         label = _sp.skin_meta(self._skin).get("label") or self._skin
         return f"{label}报道！"
 
-    def _count_click(self) -> None:
-        """左键连点彩蛋：2/1s 报到，5/2s 干啥？，10/4s 彩蛋长串。"""
+    def _on_click(self) -> None:
+        """左键：气泡彩蛋（2/5 次）+ tap；出现「干啥？」时播 anger。"""
         import time
-        from ._easter import EASTER_EGG
+        if self.anim.state == "angry":
+            return                     # 怒气不可打断：播完前点什么都不响应
         now = time.monotonic()
         self._clicks = [t for t in self._clicks if now - t <= 4.0]
         self._clicks.append(now)
         c1 = sum(1 for t in self._clicks if now - t <= 1.0)
         c2 = sum(1 for t in self._clicks if now - t <= 2.0)
-        c4 = len(self._clicks)
-        level = 3 if c4 >= 10 else 2 if c2 >= 5 else 1 if c1 >= 2 else 0
-        if level == 0:
-            self._click_level = 0      # 停顿够久，重置，下轮可再触发
-            return
+        level = 2 if c2 >= 5 else 1 if c1 >= 2 else 0
         if level > self._click_level:
             self._click_level = level
-            msg = {1: self._role_report(), 2: "干啥？", 3: EASTER_EGG}[level]
+            msg = {1: self._role_report(), 2: "干啥？"}[level]
             self.set_bubble(msg)
+            if level == 2:
+                self._play_anger()     # 「干啥？」这个特殊状态 → 整段 anger
+                return
+        elif level == 0:
+            self._click_level = 0      # 停顿够久，重置，下轮可再触发
+        self._tap_react(now)
+
+    def _tap_react(self, now: float) -> None:
+        """单击反应：播 tap（正面待机播正面版，四分之三播侧面板）。"""
+        if not _sp.has_state("tap"):
+            return
+        if self.is_walking() or self._held is not None or self._carry_fx is not None:
+            return
+        # 待机是正面就播正面 tap，四分之三就播侧面 tap（2026-12-12 用户定）
+        tap_state = "tap_b" if (self._idle_variant == "idle_b"
+                                and _sp.has_state("tap_b")) else "tap"
+        self.play(tap_state, _sp.state_frames(tap_state) * self.anim.frame_ms,
+                  after=self._restore_idle)
+
+    def _restore_idle(self) -> None:
+        """一次性动作播完回到刚才那种待机（正面 / 四分之三），别强制切回正面。"""
+        self.anim.set_state(self._idle_variant or "idle")
+
+    def _play_anger(self) -> None:
+        self.play("angry", _sp.state_frames("angry") * self.anim.frame_ms,
+                  after=self._restore_idle)
 
     # ---------- visuals ----------
     HELD_SIZE = 52  # matches the real desktop icon height (76x52 from LVIR_ICON)
@@ -630,22 +735,97 @@ class RobotWindow(QWidget):
     CARRY_OUT_MS = 160
     # 飞碟把图标吸在机腹下的光束里（HELD_TOP 是图标上缘行，见 sprites.py），
     # 不再举在头顶，所以不需要原来那套"头顶透明行 + 重合量"的补偿。
+    def _vis_scale(self) -> int:
+        """素材实际渲染倍率（%）：设置体型 × 皮肤 render_scale（Not Gwen = 1.5）。"""
+        return max(10, round(self.scale * self._skin_scale))
+
     def _f(self) -> float:
-        """当前显示倍率（1.0 = 原尺寸）。scale 是百分比。"""
-        return max(10, self.scale) / BASE_SCALE
+        """当前显示倍率（1.0 = 原尺寸）。"""
+        return self._vis_scale() / BASE_SCALE
+
+    ICON_HALF_W = 38       # 桌面图标 76×52 取半宽
+    STAND_GAP = 4
+
+    def stand_offset(self) -> int:
+        """脚点要离图标中心多远才站到「旁边」（逻辑像素）。
+
+        图标半宽 + 宠物身体半宽 + 一点缝，身体刚好越过图标不被压住；
+        按当前体型×皮肤倍率换算，不同皮肤/体型都成立。
+        """
+        half = round(_sp.content_half_width("idle") * self._f())
+        return half + self.ICON_HALF_W + self.STAND_GAP
 
     def _held_top(self) -> int:
         return self._sprite_y + round(self._held_top_row * self._f())
 
+    def _mirror_now(self) -> bool:
+        """与 paintEvent 同一判断：正面状态不翻；强制朝左的状态其次；其余按走向。"""
+        if _sp.no_mirror(self.anim.state):
+            return False
+        if _sp.mirror_always(self.anim.state):
+            return True
+        return self.anim.state.startswith("idle") or self._facing < 0
+
+    def _held_px(self) -> int:
+        """搬运图标边长：固定成真实桌面图标大小（52），**不随宠物放大**。
+
+        Not Gwen 150% 时按 52×1.5=78 画，比桌面图标大一圈（用户 2026-12-12 报）。
+        缩小体型（<100%）仍跟着缩，否则图标会超出窗口底边被裁。
+        """
+        return max(1, round(self.HELD_SIZE * min(self._f(), 1.0)))
+
+    def _held_draw_rect(self, mirror: bool | None = None) -> tuple[int, int, int]:
+        """图标在窗口内的像素 (x, y, size)。
+
+        侧挂：坐标是精灵本地像素，镜像时按 sprite_w 翻到另一边；
+        头顶 / 机腹：仍然水平居中。
+        """
+        f = self._f()
+        size = self._held_px()
+        if self._held_side is None:
+            return (self._win_w - size) // 2, self._held_top(), size
+        m = self._mirror_now() if mirror is None else mirror
+        lx, ly = self._held_side
+        x = (self._sprite_x + self._sprite_w - round(lx * f) - size
+             if m else self._sprite_x + round(lx * f))
+        return x, self._sprite_y + round(ly * f), size
+
     def set_skin(self, name: str) -> None:
-        """换角色素材（2026-11-28）。举头顶 / 机腹吸两种搬运姿态由 skin.json 决定。"""
+        """换角色素材（2026-11-28）。搬运姿态由 skin.json 决定：头顶 / 机腹 / 侧挂。"""
         _sp.set_skin(name)
         self._skin = name
         meta = _sp.skin_meta(name)
-        if meta.get("carry") == "belly":
+        self._held_side = None
+        if meta.get("carry") == "side":
+            side = meta.get("carry_side") or {}
+            self._held_side = (int(side.get("x", 0)), int(side.get("y", 0)))
+            self._held_top_row = HELD_TOP
+        elif meta.get("carry") == "belly":
             self._held_top_row = HELD_TOP
         else:
             self._held_top_row = _sp.top_row(name) - self.HELD_SIZE + 6
+        # 待机轮播 / 点击反应都是皮肤可选的（没有素材就不触发）
+        self._idle_alt = _sp.idle_alt()
+        self._idle_alt_range = _sp.idle_alt_ms() or self.IDLE_ALT_RANGE
+        self._idle_variant = "idle"          # 当前展示的待机：idle=正面 / idle_b=四分之三
+        self._idle_alt_at = random.randint(*self._idle_alt_range)
+        self._idle_hold = 0.0
+        self._idle_seen = self.anim.state
+        # 皮肤级显示倍率 / 帧间隔（Not Gwen：1.5 倍、87ms）
+        self._skin_scale = _sp.skin_scale()
+        self.anim.frame_ms = _sp.frame_ms("walk") or self._base_frame_ms
+        self.anim.idle_frame_ms = _sp.frame_ms("idle") or self._base_idle_ms
+        ms_idle = _sp.frame_ms("idle")
+        per = {"idle": ms_idle, "idle_b": ms_idle} if ms_idle else {}
+        for st in ("carry", "put", "pick", "tap", "angry", "walk", "to_walk"):
+            v = _sp.state_frame_ms(st)
+            if v:
+                per[st] = v
+        self.anim.state_ms = per
+        if hasattr(self, "_win_w"):          # 换装会改窗口宽度（侧挂），要重排
+            self._apply_layout()
+            self._update_mask()
+            self._place()
         self.update()
 
     def set_carry(self, icon: QIcon | None, after=None) -> None:
@@ -660,10 +840,12 @@ class RobotWindow(QWidget):
         """
         if icon is None:
             if self._held is not None:
+                self._emit_sparks()      # 碎片从松手那一刻炸（put 现在有 2s，不能提前放）
                 self._carry_fx_cb = after
                 self._carry_fx = {
                     "mode": "out", "t": 0.0,
                     "dur": self.CARRY_OUT_MS, "pm": self._held,
+                    "mirror": self._mirror_now(),   # 冻结朝向：动画期状态回 idle 会翻
                 }
             elif self._carry_fx is not None and self._carry_fx.get("mode") == "out":
                 # 缩小动画还在跑：重复清空不能把它掐掉，否则回调永远不来
@@ -679,20 +861,17 @@ class RobotWindow(QWidget):
         raw = icon.pixmap(QSize(256, 256)).toImage().convertToFormat(QImage.Format_ARGB32)
         self._held_img = self._trim_transparent(raw)
         self._apply_held_size()
-        self._carry_fx = {"mode": "in", "t": 0.0, "dur": self.CARRY_IN_MS}
+        self._carry_fx = {"mode": "in", "t": 0.0, "dur": self.CARRY_IN_MS,
+                          "mirror": self._mirror_now()}
         self._carry_fx_cb = None
 
     def _apply_held_size(self) -> None:
-        """搬运图标随体型缩放：52px 只是 100% 的参考值。
-
-        0.5 倍时挂点/窗口高度全部按 f 缩放，图标若保持 52px 会超出窗口
-        底边被裁掉一半（实测 11px）。改成 round(52*f) 后与机腹挂点几何
-        （HELD_TOP/HELD_BOTTOM 都是素材像素行）在任意体型下自洽。
-        """
+        """搬运图标边长走 _held_px()：100% 以上固定 52（桌面图标大小），
+        0.5 倍体型才跟着缩（否则图标会超出窗口底边被裁一半）。"""
         if self._held_img is None:
             self._held = None
         else:
-            size = max(1, round(self.HELD_SIZE * self._f()))
+            size = self._held_px()
             self._held = QPixmap.fromImage(self._held_img).scaled(
                 QSize(size, size),
                 Qt.KeepAspectRatio, Qt.SmoothTransformation,
@@ -788,10 +967,10 @@ class RobotWindow(QWidget):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.Antialiasing, False)
         painter.scale(1.0 / self._dpr, 1.0 / self._dpr)   # 之后全按物理像素画
-        sprite_x = (self._win_w - self._sprite_w) // 2
-        sprite = frame_pixmap(self.anim.state, self.anim.phase, self.scale)
-        # 待机统一朝左；行走/搬运按移动方向。
-        mirror = self.anim.state == "idle" or self._facing < 0
+        sprite_x = self._sprite_x
+        sprite = frame_pixmap(self.anim.state, self.anim.phase, self._vis_scale())
+        # 待机（idle / idle_b）统一朝左；行走/搬运/反应按移动方向。
+        mirror = self._mirror_now()
         if mirror:
             painter.save()
             painter.translate(sprite_x + sprite.width(), self._sprite_y)
@@ -803,10 +982,9 @@ class RobotWindow(QWidget):
 
         fx = self._carry_fx
         if self._held is not None:
-            # 图标吸在机腹下的光束里，上缘压在光束截断处
+            # 图标：头顶举 / 机腹吸 / 侧挂（skin.json 决定），侧挂跟着镜像换边
             pm = self._held
-            x = (self._win_w - pm.width()) // 2
-            y = self._held_top()
+            x, y, _size = self._held_draw_rect()
             if fx is not None and fx.get("mode") == "in":
                 p = min(1.0, fx["t"] / fx["dur"])
                 e = 1 - (1 - p) ** 3
@@ -829,8 +1007,9 @@ class RobotWindow(QWidget):
             p = min(1.0, fx["t"] / fx["dur"])
             e = 1 - (1 - p) ** 3
             scale = 1.0 - 0.62 * e
-            x = (self._win_w - pm.width()) // 2
-            y = self._held_top() + round(e * 16 * self._f())
+            # 朝向在缩小动画开始时冻结：动画期状态已回 idle（会翻），不冻会跳边
+            x, y, _size = self._held_draw_rect(fx.get("mirror"))
+            y += round(e * 16 * self._f())
             painter.setOpacity(1.0 - p)
             painter.save()
             painter.translate(x + pm.width() / 2, y + pm.height() / 2)
