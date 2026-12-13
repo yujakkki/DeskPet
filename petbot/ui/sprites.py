@@ -68,6 +68,105 @@ def skin_dir(name: str | None = None) -> Path:
     return ASSETS
 
 
+def _alias(state: str) -> str:
+    """引擎状态名 -> 素材名：skin.json 的 aliases，未声明就同名。
+
+    鳄鱼战士把 angry / tap / idle_b 分别挂在 bump / pick / peek 后面，
+    状态机（bump、pick、peek）不用改，素材不必改名。
+    """
+    aliases = skin_meta().get("aliases") or {}
+    return str(aliases.get(state, state))
+
+
+def idle_alt() -> str:
+    """第二个待机状态（skin.json 的 idle_alt），没有就返回空串。"""
+    return str(skin_meta().get("idle_alt") or "")
+
+
+def state_ms(state: str) -> int:
+    """皮肤对该状态要求的最短播放时长（毫秒，0 = 用调用方给的）。"""
+    ms = skin_meta().get("state_ms") or {}
+    return int(ms.get(state) or ms.get(_alias(state)) or 0)
+
+
+def has_state(state: str) -> bool:
+    """该皮肤有没有这个状态的素材（没有就不触发 tap 这类反应）。"""
+    return (skin_dir() / f"{_alias(state)}_0.png").is_file()
+
+
+def skin_scale() -> float:
+    """皮肤要求的显示倍率（skin.json 的 render_scale，默认 1.0）。
+
+    Not Gwen 是 1.5：素材按原像素存，渲染时放大，避免二次采样。
+    """
+    try:
+        return float(skin_meta().get("render_scale") or 1.0)
+    except (TypeError, ValueError):
+        return 1.0
+
+
+def frame_ms(state: str) -> int:
+    """皮肤声明的帧间隔（毫秒，0 = 用全局设置）。"""
+    meta = skin_meta()
+    if state.startswith("idle"):
+        return int(meta.get("idle_frame_ms") or 0)
+    return int(meta.get("frame_ms") or 0)
+
+
+def is_static(state: str) -> bool:
+    """该状态只画最后一帧。
+
+    Not Gwen 的 carry 是「抱起」的一次性动作，末帧才是持物姿势；
+    搬着东西走路时若还循环它，就等于边走边反复抓空气。
+    """
+    return state in (skin_meta().get("static_states") or [])
+
+
+def to_walk_frames() -> int:
+    """起步过渡播到第几帧（skin.json 的 to_walk_frames，默认整段）。"""
+    meta = skin_meta()
+    want = int(meta.get("to_walk_frames") or 0)
+    return min(want, state_frames("to_walk")) if want else state_frames("to_walk")
+
+
+def state_frame_ms(state: str) -> int:
+    """个别状态的专属帧间隔（skin.json 的 state_frame_ms，0 = 用全局）。
+
+    Not Gwen 的 carry / put 走 45ms，比走路的 87ms 快，抓取放下不拖沓。
+    """
+    per = skin_meta().get("state_frame_ms") or {}
+    return int(per.get(state) or per.get(_alias(state)) or 0)
+
+
+def idle_alt_ms() -> tuple[int, int] | None:
+    """待机轮播间隔区间（毫秒，skin.json 的 idle_alt_ms），None = 用全局默认。"""
+    v = skin_meta().get("idle_alt_ms")
+    if isinstance(v, (list, tuple)) and len(v) == 2:
+        return int(v[0]), int(v[1])
+    return None
+
+
+def no_mirror(state: str) -> bool:
+    """该状态永不镜像（skin.json 的 no_mirror_states，按状态名精确匹配）。
+
+    正面 idle / 正面 tap 是左右对称的正面像，翻过来只会把不对称的细节（发旋、
+    蝴蝶结）翻个面（2026-12-12 用户定）。只匹本状态，不吞 idle_b。
+    """
+    return state in (skin_meta().get("no_mirror_states") or [])
+
+
+def mirror_always(state: str) -> bool:
+    """该状态强制头朝左（skin.json 的 mirror_states）。
+
+    正面待机 / tap / anger 这类原地动作统一朝左，和走路时的朝向规则脱钩；
+    以前 tap 跟着上次移动方向走，站着点一下就会突然翻面（2026-12-12 用户报的 bug）。
+    """
+    for s in skin_meta().get("mirror_states") or []:
+        if state == s or state.startswith(f"{s}_"):
+            return True
+    return False
+
+
 def set_skin(name: str) -> None:
     global _skin
     _skin = name or "saucer"
@@ -82,21 +181,41 @@ def current_skin() -> str:
 
 
 def state_frames(state: str) -> int:
+    """帧数：皮肤 skin.json 的 frames 优先（鳄鱼的 put/pick/bump/peek 都是 8 帧）。"""
     meta = skin_meta()
-    if state == "idle":
+    key = _alias(state)
+    frames = meta.get("frames") or {}
+    if key in frames:
+        return max(1, int(frames[key]))
+    if state.startswith("idle"):
         return int(meta.get("idle_frames") or STATE_FRAMES["idle"])
-    return STATE_FRAMES.get(state, 1)
+    return STATE_FRAMES.get(key, 1)
 
 
 def skin_preview(name: str, w: int = 64, h: int = 88) -> QPixmap | None:
-    """设置页卡片用：取 idle_0 原图整数倍缩到给定框内。"""
+    """设置页卡片用：先裁到角色内容框，再缩进给定框内。
+
+    128×224 画布里角色只占中间 ~90×122，整张缩到 88 高（0.39 倍）细节会糊成
+    一团（Not Gwen 的细线最明显）。裁掉透明边再按内容框缩放，角色更大更清楚。
+    """
     src = skin_dir(name) / "idle_0.png"
     pm = QPixmap(str(src)) if src.is_file() else QPixmap()
     if pm.isNull():
         return None
-    f = min(w / pm.width(), h / pm.height())
-    return pm.scaled(max(1, round(pm.width() * f)), max(1, round(pm.height() * f)),
-                     Qt.KeepAspectRatio, Qt.FastTransformation)
+    img = pm.toImage()
+    x0, y0, x1, y1 = img.width(), img.height(), -1, -1
+    for y in range(img.height()):
+        for x in range(img.width()):
+            if (img.pixel(x, y) >> 24) > 8:      # ARGB 高位是 alpha
+                x0, y0 = min(x0, x), min(y0, y)
+                x1, y1 = max(x1, x), max(y1, y)
+    if x1 < 0:
+        return None
+    bw, bh = x1 - x0 + 1, y1 - y0 + 1
+    f = min(w / bw, h / bh)
+    return pm.copy(x0, y0, bw, bh).scaled(
+        max(1, round(bw * f)), max(1, round(bh * f)),
+        Qt.KeepAspectRatio, Qt.FastTransformation)
 
 
 def top_row(name: str | None = None) -> int:
@@ -157,7 +276,8 @@ def _factor(scale: int) -> float:
 @lru_cache(maxsize=64)
 def _png(state: str, phase: int) -> QPixmap | None:
     base = skin_dir()
-    for name in (f"{state}_{phase}.png", f"{state}_0.png"):
+    st = _alias(state)
+    for name in (f"{st}_{phase}.png", f"{st}_0.png"):
         path = base / name
         if path.is_file():
             pm = QPixmap(str(path))
@@ -175,6 +295,8 @@ def frame_pixmap(state: str, phase: int, scale: int) -> QPixmap:
     its second frame (walk/carry used to stop animating after 180ms).
     """
     count = state_frames(state)
+    if is_static(state):           # carry 这类一次性动作：走路时冻结末帧（持物姿势）
+        phase = count - 1
     pm = _png(state, phase % count)
     if pm is not None:
         f = _factor(scale)
@@ -193,6 +315,25 @@ def sprite_size(scale: int) -> tuple[int, int]:
 def foot_px(scale: int) -> int:
     """Distance from the sprite's top edge to the foot line, in screen pixels."""
     return round(FOOT_ROW * _factor(scale))
+
+
+@lru_cache(maxsize=32)
+def _content_half(skin: str, state: str) -> int:
+    path = skin_dir(skin) / f"{_alias(state)}_0.png"
+    if not path.is_file():
+        return CANVAS_W // 2
+    from PIL import Image
+    bbox = Image.open(path).getchannel("A").getbbox()
+    return (bbox[2] - bbox[0]) // 2 if bbox else CANVAS_W // 2
+
+
+def content_half_width(state: str = "idle") -> int:
+    """精灵内容（非透明像素）半宽，素材像素单位。
+
+    站位偏移要用它：宠物脚点挪到图标旁边时，要让她的身体边缘刚好越过图标，
+    不能靠写死的数字（不同皮肤宽窄差别很大）。缓存按皮肤名做键，换装不串图。
+    """
+    return _content_half(_skin, state)
 
 
 @lru_cache(maxsize=4)
