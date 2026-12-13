@@ -3,7 +3,7 @@
 > 一只住在桌面角落的像素机器人：把图标按类型归位、把文件拖过去原地换格式，再给桌面铺一片跟着图标生长的像素壁纸。
 ## 快速开始
 
-**普通用户**：到 [Releases](../../releases/latest) 下载 `DeskPet-1.2.6.zip`，**解压到任意目录，双击 `start.bat`**。包内自带 Python 运行时，不用装任何东西。
+**普通用户**：到 [Releases](../../releases/latest) 下载 `DeskPet-1.2.7.zip`，**解压到任意目录，双击 `start.bat`**。包内自带 Python 运行时，不用装任何东西。
 
 `Python 3.10+` · `PySide6 / Qt 6` · `Win32 API（ctypes 直调）` · `Windows 10 / 11 64 位`
 
@@ -112,6 +112,31 @@ DeskPet\
 ├─ docs\          设计文档与阶段结论
 └─ tools\         探测 / 自测 / 预览脚本
 ```
+
+## 壁纸层挂不上怎么办
+
+自适应壁纸要挂进 Explorer 的桌面窗口树，不同机器差别很大：顶层有几个 `WorkerW`、
+壁纸层归谁、图标层是不是不透明，都不一样。所以现在的流程是**先探测、再选路、失败自动降级**：
+
+1. 启动时先**改造并看清桌面**：Classic 桌面若还停在「图标层直挂 Progman」的老结构，
+   会给 Progman 发 `0x052C`（动态壁纸工具的标准做法）让 Explorer 把图标和壁纸分成
+   两棵子树；然后枚举 Progman / DefView / 所有 WorkerW 及其归属进程；
+2. 按「最稳 → 最保底」排一张方案表，逐条尝试，每条都用**屏幕像素**验证真的上屏了；
+3. 挂上之后由看门狗守着：父窗口被销毁、易主、层级漂了，都会**销毁重建并重新选路**，
+   而不是对着一个僵尸句柄空转；
+4. 成功的方案记在 `state/host_strategy.json`，下次启动直接走它。
+
+排查：
+
+```powershell
+python tools/probe_desktop.py     # 看结构、选路、上次成功的方案
+```
+
+`logs/desktop-YYYYMMDD.jsonl` 记录了每次探测的结构和每条方案的成败；
+`logs/scene-*.log` 里 `create hwnd=... kind=...` 那一行说明实际用了哪条路。
+`kind=toplevel` 表示这台机器的桌面树不可用，走了「顶层窗口 + 图标挖洞」的兜底，
+介意观感可以在 `config/settings.json` 的 `scene.host_fallback` 里关掉。
+机制细节见 [docs/desktop-host.md](docs/desktop-host.md)。
 
 ## 已知限制
 
