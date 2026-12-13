@@ -144,9 +144,26 @@ class Choreographer:
         self.folder_feet = folder_feet
         self._provider = QFileIconProvider()
         self._cover: PatchCover | None = None
+        # 整理流程提速：走路 ×1.6（搬运动作本身的提速在 skin.json 里，2026-12-12 用户定）
+        self.bot.speed = self.bot.speed * 1.6
 
     def _fallback_foot(self) -> tuple[int, int]:
         return (1180, 700)
+
+    # 桌面图标 76×52，取半宽做「站到旁边」的基准
+    ICON_HALF_W = 38
+    STAND_GAP = 4
+
+    def _beside(self, foot: tuple[int, int]) -> tuple[int, int]:
+        """站到图标旁边而不是图标身上（2026-12-12 用户定）。
+
+        屏幕左半边的图标 → 宠物站它右侧；右半边 → 站左侧，永远朝屏幕中间让，
+        图标不会被身体压住，宠物也不会被顶到屏幕外。
+        """
+        sw = QGuiApplication.primaryScreen().geometry().width()
+        dx = self.bot.stand_offset()
+        x = foot[0] + dx if foot[0] < sw / 2 else foot[0] - dx
+        return (round(x), foot[1])
 
     def icon_for(self, path) -> QIcon:
         """Real system icon for a desktop item (used by the tidy gesture).
@@ -165,7 +182,7 @@ class Choreographer:
     def carry(self, item, done) -> None:
         # Grab the icon BEFORE the file is moved away (path no longer exists).
         icon = self._provider.icon(QFileInfo(str(item.src)))
-        foot = item.foot or self._fallback_foot()
+        foot = self._beside(item.foot or self._fallback_foot())
         self.bot.set_bubble("")
         self.bot.walk_to(foot[0], foot[1],
                          on_arrive=lambda: self.bot.play(
@@ -179,6 +196,7 @@ class Choreographer:
 
     def _walk_to_folder(self, item, done) -> None:
         foot = self.folder_feet.get(item.category_label) or self._fallback_foot()
+        foot = self._beside(foot)
         self.bot.walk_to(foot[0], foot[1],
                          on_arrive=lambda: self.bot.play(
                              "put", 180, lambda: self._finish(done)
@@ -202,7 +220,7 @@ class Choreographer:
         self._drop_cover()          # 上一轮万一没走到落点，先清干净
         self.bot.set_bubble("")
         self.bot.walk_to(
-            step.foot[0], step.foot[1],
+            *self._beside(step.foot),
             on_arrive=lambda: self.bot.play(
                 "pick", 170, lambda: self._lifted(step, icon, apply_move, done)
             ),
@@ -218,7 +236,7 @@ class Choreographer:
         except Exception as exc:   # a failed push must not end the whole run
             print(f"[DeskPet] 推图标失败: {type(exc).__name__}: {exc}")
         self.bot.walk_to(
-            step.target_foot[0], step.target_foot[1],
+            *self._beside(step.target_foot),
             on_arrive=lambda: self.bot.play(
                 "put", 160, lambda: self._settled(done)
             ),
