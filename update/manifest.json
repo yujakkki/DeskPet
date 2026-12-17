@@ -1,8 +1,8 @@
 {
-  "version": "1.2.8",
-  "released": "2026-12-13",
-  "notes": "Not Gwen 开场动画与专属台词；气泡挂点贴头顶；新增环境指纹日志（多屏 / DPI / 桌面宿主）",
-  "page": "https://github.com/yujakkki/DeskPet/releases/tag/v1.2.8",
+  "version": "1.2.9",
+  "released": "2026-12-17",
+  "notes": "海景挂载改为逐方案像素自检：建完立刻读屏验证，验不过自动换下一种，全部验不过就不显示并重试；宠物站位朝向按图标位置自动翻转",
+  "page": "https://github.com/yujakkki/DeskPet/releases/tag/v1.2.9",
   "pan": "https://pan.quark.cn/s/50e9ee2644c9?pwd=PKvk",
   "mirrors": [
     "https://ghproxy.net/https://raw.githubusercontent.com/yujakkki/DeskPet/master/",
@@ -14,27 +14,17 @@
   "packs": [
     {
       "kind": "delta",
-      "base": "1.2.3",
-      "url": "update/packs/DeskPet-1.2.8-delta-1.2.3.zip",
-      "size": 6684202,
-      "sha256": "dda2ff89b6b878ab1d15b21207f5e13e598b89db5e62972f20c818485f769db3",
-      "deletes": [
-        "petbot/ui/_easter.py"
-      ]
-    },
-    {
-      "kind": "delta",
-      "base": "1.2.7",
-      "url": "update/packs/DeskPet-1.2.8-delta.zip",
-      "size": 1009271,
-      "sha256": "032d66c82664f7bef324b0689e33db728f590e33fcfc51cb04dd4537350b9f4c",
+      "base": "1.2.8",
+      "url": "update/packs/DeskPet-1.2.9-delta.zip",
+      "size": 52065,
+      "sha256": "aca718d853bfeb28ea476958e16ecb567c838010b9dedea0784b70828afd5b7b",
       "deletes": []
     },
     {
       "kind": "code",
-      "url": "https://github.com/yujakkki/DeskPet/releases/download/v1.2.8/DeskPet-1.2.8-code.zip",
-      "size": 27192508,
-      "sha256": "c9342a6ff4c33f2eae239f858d911a67283d6bda71333f07840c56b49cf8bd9a"
+      "url": "https://github.com/yujakkki/DeskPet/releases/download/v1.2.9/DeskPet-1.2.9-code.zip",
+      "size": 27188146,
+      "sha256": "b81f42ee9a4c7c8d857f288b77ac629bc59b9cc5020daa4000619763d6aa3f55"
     }
   ]
 }
