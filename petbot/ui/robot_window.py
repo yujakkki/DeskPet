@@ -236,6 +236,7 @@ class RobotWindow(QWidget):
         self._dur = 0.0
         self._eased = False
         self._on_arrive = None
+        self._face_to: float | None = None   # 到站后要朝向的目标 x（图标）
         self._held: QPixmap | None = None
         self._held_img: QImage | None = None  # 裁边后的原图，体型变化时重采样
         # 搬运图标的过渡：in = 从光束里弹出，out = 缩进文件夹后消失。
@@ -439,10 +440,13 @@ class RobotWindow(QWidget):
         return self._foot_offset
 
     # ---------- motion ----------
-    def walk_to(self, x: float, y: float, on_arrive=None) -> None:
+    def walk_to(self, x: float, y: float, on_arrive=None,
+                face_to: float | None = None) -> None:
         target = QPointF(x, y)
         distance = ((target - self._foot).x() ** 2 + (target - self._foot).y() ** 2) ** 0.5
         if distance < 1.5:
+            if face_to is not None:
+                self._face_toward(face_to)
             if on_arrive:
                 on_arrive()
             return
@@ -452,6 +456,7 @@ class RobotWindow(QWidget):
         self._dur = max(distance / self._speed_px * 1000.0, MIN_WALK_MS)
         self._eased = self._skin in EASED_SKINS
         self._on_arrive = on_arrive
+        self._face_to = face_to
         # Face the walking direction; sprites are drawn front-on and mirrored.
         dx = target.x() - self._foot.x()
         if dx > 1:
@@ -492,10 +497,28 @@ class RobotWindow(QWidget):
         self._foot = QPointF(self._target)
         self._target = None
         self.anim.set_state("carry" if self._held is not None else "idle")
+        if self._face_to is not None:
+            self._face_toward(self._face_to)
+            self._face_to = None
         self._place()
         callback, self._on_arrive = self._on_arrive, None
         if callback:
             callback()
+
+    def _face_toward(self, x: float) -> None:
+        """到站后朝目标（图标）翻一次身，别保持走路方向。
+
+        2026-12-14 用户截图：站在图标右侧、却因为最后一步是向右走而面朝右。
+        正面待机图翻不出方向，所以同时切到四分之三视角那套待机帧
+        （只有提供了 idle_b 的皮肤才切；正面皮肤本来就看不出朝向）。
+        """
+        dx = x - self._foot.x()
+        if abs(dx) < 1:
+            return
+        self._facing = 1 if dx > 0 else -1
+        if (self._held is None and self.anim.state == "idle"
+                and _sp.has_state("idle_b") and self._idle_alt == "idle_b"):
+            self.anim.set_state("idle_b")
 
     def _tick(self) -> None:
         dt = TICK_MS
@@ -773,12 +796,17 @@ class RobotWindow(QWidget):
         return self._sprite_y + round(self._held_top_row * self._f())
 
     def _mirror_now(self) -> bool:
-        """与 paintEvent 同一判断：正面状态不翻；强制朝左的状态其次；其余按走向。"""
+        """与 paintEvent 同一判断：正面状态不翻；强制朝左的状态其次；其余按走向。
+
+        `idle_b` 必须按「朝向」翻（2026-12-14）：旧写法 `startswith("idle")`
+        让所有待机帧恒翻，结果站到图标右侧也永远朝左。
+        只有正面 `idle` 保持恒翻（老皮肤一直这么画，动了会变样）。
+        """
         if _sp.no_mirror(self.anim.state):
             return False
         if _sp.mirror_always(self.anim.state):
             return True
-        return self.anim.state.startswith("idle") or self._facing < 0
+        return self.anim.state == "idle" or self._facing < 0
 
     def _held_px(self) -> int:
         """搬运图标边长：固定成真实桌面图标大小（52），**不随宠物放大**。

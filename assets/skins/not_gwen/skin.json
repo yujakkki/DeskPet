@@ -38,6 +38,8 @@
     "tap"
   ],
   "mirror_states": [
+    "idle_a",
+    "idle_b",
     "tap",
     "tap_b",
     "angry"

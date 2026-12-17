@@ -182,9 +182,10 @@ class Choreographer:
     def carry(self, item, done) -> None:
         # Grab the icon BEFORE the file is moved away (path no longer exists).
         icon = self._provider.icon(QFileInfo(str(item.src)))
-        foot = self._beside(item.foot or self._fallback_foot())
+        icon_foot = item.foot or self._fallback_foot()
+        foot = self._beside(icon_foot)
         self.bot.set_bubble("")
-        self.bot.walk_to(foot[0], foot[1],
+        self.bot.walk_to(foot[0], foot[1], face_to=icon_foot[0],
                          on_arrive=lambda: self.bot.play(
                              "pick", 200, lambda: self._picked(item, icon, done)
                          ))
@@ -195,9 +196,9 @@ class Choreographer:
         self.perform_move(item, lambda: self._walk_to_folder(item, done))
 
     def _walk_to_folder(self, item, done) -> None:
-        foot = self.folder_feet.get(item.category_label) or self._fallback_foot()
-        foot = self._beside(foot)
-        self.bot.walk_to(foot[0], foot[1],
+        folder_foot = self.folder_feet.get(item.category_label) or self._fallback_foot()
+        foot = self._beside(folder_foot)
+        self.bot.walk_to(foot[0], foot[1], face_to=folder_foot[0],
                          on_arrive=lambda: self.bot.play(
                              "put", 180, lambda: self._finish(done)
                          ))
@@ -220,7 +221,7 @@ class Choreographer:
         self._drop_cover()          # 上一轮万一没走到落点，先清干净
         self.bot.set_bubble("")
         self.bot.walk_to(
-            *self._beside(step.foot),
+            *self._beside(step.foot), face_to=step.foot[0],
             on_arrive=lambda: self.bot.play(
                 "pick", 170, lambda: self._lifted(step, icon, apply_move, done)
             ),
@@ -236,7 +237,7 @@ class Choreographer:
         except Exception as exc:   # a failed push must not end the whole run
             print(f"[DeskPet] 推图标失败: {type(exc).__name__}: {exc}")
         self.bot.walk_to(
-            *self._beside(step.target_foot),
+            *self._beside(step.target_foot), face_to=step.target_foot[0],
             on_arrive=lambda: self.bot.play(
                 "put", 160, lambda: self._settled(done)
             ),
