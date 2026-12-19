@@ -6,8 +6,8 @@
    2. 演示页里的滚轮：iframe 自己收不到父页面的滚动，所以每个演示页
       把 wheel 转成 postMessage 发上来，这里并入同一套「一次一屏」。
    3. 圆点索引：几屏生成几个点，点了跳过去；到底撤掉下箭头。
-   4. 待机动画：8 张原帧补成 24 张，30fps 播（一轮 0.8 秒），
-      晃动交给 CSS。
+   4. 待机动画：Not Gwen 的待机 3 轮 + 一次 tap，87ms 一帧，
+      一轮 8.4 秒。
    ===================================================================== */
 (function () {
   var root = document.querySelector('[data-page-module="deskpet"]');
@@ -426,38 +426,63 @@
   });
 
   /* ------------------------------------------------ 待机动画 */
-  /* 8 张原帧补成 24 张，30fps 播：一轮 0.8 秒。
+  /* Not Gwen：待机 24 帧循环，每 3 轮插一次 tap（8.4 秒一轮）；
+     点她一下立刻播一整段 tap，播完回到待机。帧率照皮肤配置 87ms。
      以前边播边换 src，图还没解码完就显示上一帧，看起来像「卡停」。
-     现在：24 张全部下载完才开播；Image 引用一直握着（被 GC 掉会让
+     现在：整段帧全部下载完才开播；Image 引用一直握着（被 GC 掉会让
      请求作废、下次换图重新下载）；帧号按经过时间算，掉帧后自动追平。 */
   var pet = document.getElementById('pet');
   if (pet && !reduce.matches && heroPanel) {
-    var FRAME_COUNT = 24;
-    var HOLD_MS = 1000 / 30; // 30fps
-    var frames = [];
+    var CLIP_LEN = 24;
+    var FRAME_MS = 87;
+    var idleFrames = [];
+    var tapFrames = [];
     var ready = 0;
-    var shown = -1;
-    var t0 = 0;
+    var TOTAL = CLIP_LEN * 2;
+    var cur = idleFrames; // 正在播的那一组
+    var f = -1; // 组内帧号
+    var last = 0;
     var rafId = 0;
     var visible = true;
+    var idleRounds = 0; // 待机播了几轮，到 3 轮自动来一次 tap
+    var want = false; // 用户点了，下一轮结算时切 tap
 
-    function frameSrc(i) {
-      return 'assets/img/pet-frame-' + (i < 10 ? '0' + i : i) + '.png';
+    function frameSrc(group, i) {
+      return 'assets/img/pet-ng-' + group + '-' + (i < 10 ? '0' + i : i) + '.png';
+    }
+
+    function advance() {
+      f++;
+      if (f >= CLIP_LEN) {
+        f = 0;
+        if (cur === tapFrames) {
+          cur = idleFrames;
+        } else if (want || idleRounds >= 2) {
+          want = false;
+          idleRounds = 0;
+          cur = tapFrames;
+        } else {
+          idleRounds++;
+        }
+      }
+      pet.src = cur[f].src;
     }
 
     function loop(now) {
-      if (!t0) t0 = now;
-      var f = Math.floor((now - t0) / HOLD_MS) % FRAME_COUNT;
-      if (f !== shown) {
-        shown = f;
-        pet.src = frames[f].src;
+      if (!last) last = now;
+      var steps = Math.floor((now - last) / FRAME_MS);
+      if (steps > 0) {
+        last += steps * FRAME_MS;
+        // 掉帧时最多补 3 帧，免得一下跳过整段动作
+        steps = Math.min(steps, 3);
+        while (steps--) advance();
       }
       rafId = requestAnimationFrame(loop);
     }
 
     function start() {
-      if (rafId || !visible || ready < FRAME_COUNT) return;
-      t0 = 0;
+      if (rafId || !visible || ready < TOTAL) return;
+      last = 0;
       rafId = requestAnimationFrame(loop);
     }
 
@@ -466,17 +491,33 @@
       rafId = 0;
     }
 
-    for (var n = 0; n < FRAME_COUNT; n++) {
-      (function (i) {
-        var im = new Image();
-        im.onload = im.onerror = function () {
-          ready++;
-          start();
-        };
-        im.src = frameSrc(i);
-        frames.push(im);
-      })(n);
+    // 点一下：立刻从 tap 第一帧开始播，播完自动回待机
+    function poke() {
+      if (cur === tapFrames) return; // 正在播就不打断
+      want = false;
+      idleRounds = 0;
+      cur = tapFrames;
+      f = 0;
+      pet.src = cur[f].src;
+      last = 0;
+      start();
     }
+    pet.addEventListener('click', poke);
+
+    ['idle', 'tap'].forEach(function (group) {
+      var list = group === 'idle' ? idleFrames : tapFrames;
+      for (var n = 0; n < CLIP_LEN; n++) {
+        (function (i) {
+          var im = new Image();
+          im.onload = im.onerror = function () {
+            ready++;
+            start();
+          };
+          im.src = frameSrc(group, i);
+          list.push(im);
+        })(n);
+      }
+    });
 
     // 翻到别的屏就停，省 CPU；翻回首页接着播
     if ('IntersectionObserver' in window) {
