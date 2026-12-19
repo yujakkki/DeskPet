@@ -37,7 +37,7 @@ from PIL import Image, ImageChops
 from ..applog import log
 from ..desktop.icons import DesktopIcons
 from ..desktop.wallpaper_layer import WallpaperLayer
-from ..desktop.win32defs import fullscreen_reason, is_fullscreen_active, set_dpi_awareness
+from ..desktop.win32defs import foreground_fullscreen_info, set_dpi_awareness
 from ..overlay.field import Field
 from . import creatures, moonactors, moonprops, moonterrain, seawaves, terrain, waves
 from . import theme as themes
@@ -117,6 +117,11 @@ class SceneConfig:
     Explorer/DWM 在图标拖动时会和我们抢重绘区域，屏幕上偶发矩形残留
     （用户 2026-11-27 截到竖直断层）。DIB 是对的，整屏 InvalidateRect +
     UpdateWindow 重推一遍就能治愈任何来源的屏幕级残留，代价可忽略。"""
+
+    host_check_s: float = 0.4
+    """多久做一次轻量层级校验（Deskland 的 400ms 轮询）。校验本身只查
+    句柄/父窗口/z 序，微秒级；异常才触发 repair。整屏 repaint 仍按
+    watchdog_s 的 2 秒节奏，不跟着加密。"""
 
 
 def _icon_items(rect: tuple[int, int, int, int], icon_only: bool = False):
@@ -263,20 +268,24 @@ class SceneRunner:
         except Exception:                            # noqa: BLE001
             pass
         announced = False
+        backoff = 1.0
         try:
             while not self._stop.is_set():
                 try:
                     self._run_once()
                     return                           # stop() 之后正常退出
                 except Exception as exc:             # noqa: BLE001
-                    log("scene", f"场景中断：{exc!r} —— 2 秒后重建")
+                    if self._live.is_set():
+                        backoff = 1.0                # 之前跑通过 → 新故障从头退避
+                    log("scene", f"场景中断：{exc!r} —— {backoff:.0f} 秒后重建")
                     if not announced:
                         announced = True
                         if self.on_error:
                             self.on_error(f"场景中断：{exc}")
                     self._reset_for_rebuild()
-                    if self._stop.wait(2.0):
+                    if self._stop.wait(backoff):
                         break
+                    backoff = min(backoff * 2.0, 10.0)
         finally:
             try:
                 ctypes.windll.winmm.timeEndPeriod(1)
@@ -333,6 +342,7 @@ class SceneRunner:
             next_tick = self._t_start
             next_icon_check = next_tick + self.cfg.icon_watch_s
             next_watchdog = next_tick + self.cfg.watchdog_s
+            next_host_check = next_tick
             next_pause_check = next_tick
             sig = self._signature_now()
             cost: list[float] = []
@@ -342,18 +352,19 @@ class SceneRunner:
                 now = time.perf_counter()
                 if self._live.is_set() and now >= next_pause_check:
                     next_pause_check = now + self.cfg.fullscreen_check_s
-                    paused = is_fullscreen_active()
+                    paused, why = foreground_fullscreen_info()
                     if paused != self._paused:
                         self._paused = paused
                         self.stats["paused"] = paused
                         if paused:
-                            log("scene", f"检测到全屏应用，暂停渲染（{fullscreen_reason()}）")
+                            log("scene", f"检测到全屏应用，暂停渲染（{why}）")
                         else:
                             # 恢复第一拍就把图标比对和看门狗都补齐：
                             # 全屏期间桌面可能被改过、层级也可能被动过。
                             log("scene", "全屏结束，恢复渲染")
                             next_icon_check = time.perf_counter()
                             next_watchdog = time.perf_counter()
+                            next_host_check = time.perf_counter()
                 if self._paused:
                     # 不画、不查图标、不跑看门狗；屏上保留最后一帧，
                     # 壁纸窗口不动（退出全屏后 DIB 原样还在）。
@@ -385,20 +396,22 @@ class SceneRunner:
                         cost.clear()
                         continue
 
-                # ---- 看门狗：治愈屏幕级残留 + 守住桌面层级 ----
-                if (self._pending is None and self._frames
-                        and time.perf_counter() >= next_watchdog):
-                    next_watchdog = time.perf_counter() + self.cfg.watchdog_s
-                    ok, why = layer.verify()
-                    if not ok:
-                        log("scene", f"壁纸层层级异常：{why}")
-                        layer.repair()
-                    if layer.generation != self._layer_gen:
-                        # 窗口被重建过 → DIB 是空的，下一帧必须整帧推
-                        self._layer_gen = layer.generation
-                        self._prev_small = None
-                    layer.repaint()
-                    continue
+                # ---- 宿主守护：轻量校验按 host_check_s，整屏 repaint 按 watchdog_s ----
+                if self._pending is None and self._frames:
+                    now = time.perf_counter()
+                    if now >= next_host_check:
+                        next_host_check = now + self.cfg.host_check_s
+                        ok, why = layer.verify()
+                        if not ok:
+                            log("scene", f"壁纸层层级异常：{why}")
+                            layer.repair()
+                        if layer.generation != self._layer_gen:
+                            # 窗口被重建过 → DIB 是空的，下一帧必须整帧推
+                            self._layer_gen = layer.generation
+                            self._prev_small = None
+                    if now >= next_watchdog:
+                        next_watchdog = now + self.cfg.watchdog_s
+                        layer.repaint()
 
                 # ---- 液态变形过渡：逐帧向目标场插值 ----
                 if self._pending is not None:
@@ -431,7 +444,9 @@ class SceneRunner:
             raise RuntimeError(str(exc)) from exc
         finally:
             try:
-                layer.close()
+                # 只有场景真正结束（退出/关闭海景/换主题）才重设壁纸恢复桌面；
+                # 异常重建时不重设，避免每次降级都重载一遍系统壁纸。
+                layer.close(repaint_desktop=self._stop.is_set())
             except Exception:                        # noqa: BLE001
                 pass
 
@@ -748,6 +763,7 @@ class SceneRunner:
         sig = self._moon_sig(state)
         next_icon_check = time.perf_counter() + cfg.icon_watch_s
         next_watchdog = time.perf_counter() + cfg.watchdog_s
+        next_host_check = time.perf_counter()
         next_pause_check = time.perf_counter()
         next_anim = 0.0
         next_frame = time.perf_counter() + 1.0 / max(c.actor_fps, 1.0)
@@ -761,17 +777,18 @@ class SceneRunner:
             # ---- 全屏应用 → 整段停帧（与海景同一套判据）----
             if now >= next_pause_check:
                 next_pause_check = now + cfg.fullscreen_check_s
-                paused = is_fullscreen_active()
+                paused, why = foreground_fullscreen_info()
                 if paused != self._paused:
                     self._paused = paused
                     self.stats["paused"] = paused
                     if paused:
-                        log("scene", f"检测到全屏应用，暂停渲染（{fullscreen_reason()}）")
+                        log("scene", f"检测到全屏应用，暂停渲染（{why}）")
                     else:
                         log("scene", "全屏结束，恢复渲染")
                     if not paused:
                         next_icon_check = now
                         next_watchdog = now
+                        next_host_check = now
                         next_anim = now
                         next_frame = now
                         moon_last = now
@@ -828,9 +845,10 @@ class SceneRunner:
                 next_frame = now + 1.0 / max(c.actor_fps, 1.0)
                 continue
 
-            # ---- 看门狗：层级校验 + 治愈屏幕级残留 ----
-            if time.perf_counter() >= next_watchdog:
-                next_watchdog = time.perf_counter() + cfg.watchdog_s
+            # ---- 宿主守护：轻量校验按 host_check_s，整屏 repaint 按 watchdog_s ----
+            if time.perf_counter() >= next_host_check:
+                now = time.perf_counter()
+                next_host_check = now + cfg.host_check_s
                 ok, why = layer.verify()
                 if not ok:
                     log("scene", f"壁纸层层级异常：{why}")
@@ -840,12 +858,13 @@ class SceneRunner:
                     self._prev_small = None
                     self._moon_settle(layer, self._moon_state)
                     moon_last = time.perf_counter()
-                else:
+                elif now >= next_watchdog:
+                    next_watchdog = now + cfg.watchdog_s
                     layer.repaint()
-                continue
 
-            # ---- 稳态：只醒在最近的检查点（图标 / 看门狗 / 暂停 / 下一帧）----
-            wake = min(next_icon_check, next_watchdog, next_pause_check, next_frame)
+            # ---- 稳态：只醒在最近的检查点（图标 / 宿主 / 暂停 / 下一帧）----
+            wake = min(next_icon_check, next_host_check, next_pause_check,
+                       next_frame)
             dt = wake - time.perf_counter()
             if dt > 0:
                 time.sleep(min(dt, 0.25))

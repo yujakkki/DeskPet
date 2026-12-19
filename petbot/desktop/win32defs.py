@@ -388,6 +388,43 @@ def monitor_rects() -> list[tuple[int, int, int, int]]:
     return out
 
 
+def foreground_fullscreen_info(min_cover: float = 0.98) -> tuple[bool, str]:
+    """一次判定 + 诊断描述，用**同一份**前台窗口快照。
+
+    旧写法先调 `is_fullscreen_active()` 再调 `fullscreen_reason()`，两次查询
+    之间前台窗口可能已经变了，日志会打出「前台铺满 rect=(0,0,1,1)」这种
+    自相矛盾的行（2026-12-18 实测）。这里一次取完，判定与日志必然一致。
+
+    只报前台窗口类名/矩形，不读窗口标题，避免把文件名写进日志。
+    """
+    fg = user32.GetForegroundWindow()
+    if not fg or user32.IsZoomed(fg):
+        return False, ""
+    cls = ctypes.create_unicode_buffer(128)
+    user32.GetClassNameW(fg, cls, 128)
+    cls_name = cls.value
+    if cls_name in SHELL_WINDOW_CLASSES:
+        return False, ""
+    pid = wintypes.DWORD()
+    user32.GetWindowThreadProcessId(fg, ctypes.byref(pid))
+    if pid.value == kernel32.GetCurrentProcessId():
+        return False, ""
+    rc = RECT()
+    if not user32.GetWindowRect(fg, ctypes.byref(rc)):
+        return False, ""
+
+    best = 0.0
+    for m in monitor_rects():
+        w = min(rc.right, m[2]) - max(rc.left, m[0])
+        h = min(rc.bottom, m[3]) - max(rc.top, m[1])
+        if w > 0 and h > 0:
+            best = max(best, (w * h) / float((m[2] - m[0]) * (m[3] - m[1])))
+    if best >= min_cover:
+        return True, (f"前台铺满 cls={cls_name or '-'} "
+                      f"rect=({rc.left},{rc.top},{rc.right},{rc.bottom})")
+    return False, ""
+
+
 def foreground_covers_monitor(min_cover: float = 0.98) -> bool:
     """前台窗口是否铺满它所在的那块屏，且**不是最大化**。
 
@@ -396,47 +433,14 @@ def foreground_covers_monitor(min_cover: float = 0.98) -> bool:
     为什么排除最大化：任务栏设成自动隐藏时，最大化窗口也能铺满整屏。
     实测（2026-11-29 本机 1080p）：Chrome 最大化 96.3%，无边框全屏 100.0%。
     """
-    fg = user32.GetForegroundWindow()
-    if not fg or user32.IsZoomed(fg):
-        return False
-
-    cls = ctypes.create_unicode_buffer(128)
-    user32.GetClassNameW(fg, cls, 128)
-    if cls.value in SHELL_WINDOW_CLASSES:
-        return False
-
-    pid = wintypes.DWORD()
-    user32.GetWindowThreadProcessId(fg, ctypes.byref(pid))
-    if pid.value == kernel32.GetCurrentProcessId():
-        return False
-
-    rc = RECT()
-    if not user32.GetWindowRect(fg, ctypes.byref(rc)):
-        return False
-
-    best = 0.0
-    for m in monitor_rects():
-        w = min(rc.right, m[2]) - max(rc.left, m[0])
-        h = min(rc.bottom, m[3]) - max(rc.top, m[1])
-        if w > 0 and h > 0:
-            best = max(best, (w * h) / float((m[2] - m[0]) * (m[3] - m[1])))
-    return best >= min_cover
+    return foreground_fullscreen_info(min_cover)[0]
 
 
 def fullscreen_reason() -> str:
-    """诊断用：命中的是哪条判据，未命中返回空串。
-
-    只报前台窗口类名/矩形和 QUNS 状态，不读窗口标题，避免把文件名写进日志。
-    """
-    if foreground_covers_monitor():
-        fg = user32.GetForegroundWindow()
-        cls = ctypes.create_unicode_buffer(128)
-        rc = RECT()
-        if fg:
-            user32.GetClassNameW(fg, cls, 128)
-            user32.GetWindowRect(fg, ctypes.byref(rc))
-        return (f"前台铺满 cls={cls.value or '-'} "
-                f"rect=({rc.left},{rc.top},{rc.right},{rc.bottom})")
+    """诊断用：命中的是哪条判据，未命中返回空串。"""
+    active, why = foreground_fullscreen_info()
+    if active:
+        return why
     quns = query_notification_state()
     return f"QUNS={quns}（未采信）" if quns in FULLSCREEN_STATES else ""
 

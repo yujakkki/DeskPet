@@ -52,9 +52,14 @@ from .win32defs import (
     GWL_EXSTYLE, GWL_STYLE, HWND_BOTTOM, HWND_TOP, POINT, SWP_NOACTIVATE,
     SWP_SHOWWINDOW, WS_CHILD, WS_VISIBLE, kernel32, user32,
 )
+from .host_probe import (
+    HostPlan, ensure_wallpaper_worker, load_preference, plan_strategies,
+    probe_desktop, record_event, record_plan, record_report,
+    refresh_desktop_wallpaper, request_workerw, save_preference,
+)
 from .window_host import (
     DesktopHostUnavailable, children_in_z_order, class_name,
-    ensure_classic_wallpaper_host, ensure_wallpaper_host,
+    ensure_wallpaper_host,
     find_child, find_desktop_layers, screen_to_client, window_rect, WORKERW_CLASS,
 )
 
@@ -238,10 +243,18 @@ class WallpaperLayer:
         self._lock = threading.Lock()
         """场景线程写 DIB、主线程读小块（`snapshot`），必须互斥。"""
         self._error = ""
+        self._said: dict[str, tuple[float, int]] = {}
+        """日志去重：(上次时间, 被压掉的重复次数)。同一条 30 秒只记一次。"""
         self._layered = False
         """只在 Raised 桌面用 WS_EX_LAYERED；经典桌面用普通子窗口。"""
         self._parent_kind = "raised"
         """raised / wallpaper / defview —— verify 和 repair 按这个走。"""
+        self._plan: HostPlan | None = None
+        """这次成功挂上去用的是哪条方案（见 host_probe.plan_strategies）。"""
+        self._report = None
+        """create() 时的桌面探测结果。"""
+        self._bad_kinds: set[str] = set()
+        """最近把宿主搞丢的挂载方式，下次选路时压到最后。"""
         self._wallpaper_host = 0
         """Classic 桌面的独立壁纸 WorkerW（没有 DefView 的那一层）。"""
         self.generation = 0
@@ -250,103 +263,166 @@ class WallpaperLayer:
 
     # ---------- 生命周期 ----------
     def create(self) -> bool:
-        """建画布：每种挂法建完都**用像素验一次**，验不过换下一种。
+        """先探测桌面结构，再按 `host_probe.plan_strategies()` 逐条试挂。
 
-        只允许「真壁纸层」两种形态（Raised 子窗口 / Classic 独立 WorkerW
+        只允许「真壁纸层」形态（Raised 子窗口 / Classic 独立 WorkerW
         或 DefView 内部）。**没有顶层挖洞兜底**——挖洞会在图标周围露出
         原来的系统壁纸（2026-12-17 用户明确否掉）。
-        所有方案都验不过就返回 False，由上层隔几秒重试：宁可暂时没有海景，
-        也不给一个漏壁纸的假桌面。
+        每条方案建完都用像素验一次，验不过换下一条；成功方案记进
+        `state/host_strategy.json`，下次优先。
         """
         if not _ensure_class():
             self._error = f"RegisterClass 失败 err={ctypes.get_last_error()}"
             self._say(self._error)
             return False
-        plans = self._plan_order()
+
+        report = probe_desktop()
+        if not report.raised and not report.wallpaper_worker:
+            # 桌面还停在「图标层直挂 Progman」的老结构：先按动态壁纸的做法发
+            # 0x052C，让 Explorer 把图标宿主和壁纸拆成两棵子树。
+            icon_host, wallpaper = ensure_wallpaper_worker(False, self._log)
+            record_event("ensure_workerw", icon_host=f"0x{icon_host:X}",
+                         wallpaper=f"0x{wallpaper:X}")
+            if wallpaper:
+                report = probe_desktop()
+        self._report = report
+        record_report(report, layer="create")
+        self._say(f"桌面结构：mode={'raised' if report.raised else 'classic'} "
+                  f"progman=0x{report.progman:X} defview=0x{report.defview:X} "
+                  f"workers={len(report.workers)} 可用={len(report.eligible_workers)}")
+
+        plans = [p for p in plan_strategies(report) if p.kind != "toplevel"]
         if not plans:
-            self._say(self._error or "找不到桌面宿主")
+            self._error = self._error or "找不到桌面宿主"
+            self._say(self._error)
             return False
-        for kind in plans:
-            self._say(f"尝试挂载方案 {kind}")
-            if self._build(kind) and self._probe_visible():
-                self._say(f"方案 {kind} 通过像素校验")
+
+        # 上次成功的路先试；最近把宿主搞丢过的路排到最后。
+        # 但记忆不能压过更优的新路：出现 rank 更小的方案时优先走新路。
+        pref = load_preference()
+        if pref and pref in self._bad_kinds:
+            pref = ""
+        if pref:
+            best_rank = min((p.rank for p in plans), default=0)
+            pref_ranks = [p.rank for p in plans if p.kind == pref]
+            if not pref_ranks or min(pref_ranks) > best_rank:
+                pref = ""
+        plans.sort(key=lambda p: (p.kind in self._bad_kinds,
+                                  bool(pref) and p.kind != pref,
+                                  p.rank))
+
+        tried: set[tuple[str, int]] = set()
+        per_kind: dict[str, int] = {}
+        attempts = 0
+        while plans and attempts < 24:
+            plan = plans.pop(0)
+            if plan.key() in tried:
+                continue
+            # 同类宿主最多试 3 个，避免被十几个 WorkerW 候选吃光预算
+            if per_kind.get(plan.kind, 0) >= 3:
+                continue
+            tried.add(plan.key())
+            per_kind[plan.kind] = per_kind.get(plan.kind, 0) + 1
+            attempts += 1
+
+            if plan.kind == "spawn-workerw":
+                host = request_workerw(report.progman)
+                self._say("plan spawn-workerw → "
+                          + (f"0x{host:X}" if host else "仍没有可用 WorkerW"))
+                if host:
+                    report = probe_desktop()
+                    self._report = report
+                    plans = [p for p in plan_strategies(report)
+                             if p.kind != "toplevel"] + plans
+                continue
+
+            self._say(f"尝试挂载方案 {plan.kind}")
+            if self._build(plan) and self._probe_visible():
+                self._plan = plan
+                self._bad_kinds.discard(plan.kind)
+                save_preference(plan.kind,
+                                class_name(plan.parent) if plan.parent else "")
+                record_plan(plan.kind, True, plan.note, hwnd=f"0x{self.hwnd:X}")
+                self._say(f"方案 {plan.kind} 通过像素校验")
                 return True
+            if self.hwnd:
+                self._error = "挂上了但屏幕读不到我们的画布（像素自检未通过）"
+            record_plan(plan.kind, False, self._error)
             self.close()
+
         self._error = "所有挂载方案都验不过：屏幕上读不到我们的画布"
         self._say(self._error)
         return False
 
-    def _plan_order(self) -> list[str]:
-        try:
-            layers = find_desktop_layers()
-        except DesktopHostUnavailable as exc:
-            self._error = str(exc)
-            return []
-        return ["raised"] if layers.raised else ["wallpaper", "defview"]
-
-    def _build(self, kind: str) -> bool:
+    def _build(self, plan: HostPlan) -> bool:
+        """按一条方案建窗。不在这里做像素校验，调用方验完再决定去留。"""
+        kind = plan.kind
         try:
             layers = find_desktop_layers()
         except DesktopHostUnavailable as exc:
             self._error = str(exc)
             return False
-        if kind == "raised" and not layers.raised:
+        if kind == "raised-under-defview" and not layers.raised:
+            self._error = "桌面已不是 Raised 结构"
             return False
 
         # Raised Desktop（Win11 24H2+）：Progman 没有 GDI 后备表面，壁纸由
         # Progman 下的 WorkerW 承载。这个 WorkerW 不存在时，Progman 会自己把
         # 壁纸画在身上，把我们整块盖死 —— 挂载成功、层级正确、屏幕零像素。
         # 所以先让 Explorer 把它生成出来（0x052C），再建窗插到 DefView 正下方。
-        if kind == "raised":
+        if kind == "raised-under-defview":
             worker = ensure_wallpaper_host(layers, self._log)
             self._say(f"raised desktop，WorkerW=0x{worker:X}")
-            # 快照是 0x052C 之前取的（wallpaper 还是 0），重新取一次好让日志说真话
             layers = find_desktop_layers()
 
         left, top, right, bottom = self.screen_rect
         w, h = right - left, bottom - top
+        if w <= 0 or h <= 0:
+            self._error = f"屏幕矩形为空 {self.screen_rect}"
+            return False
 
-        # Raised：DefView 是分层透明层，挂 host、插到 DefView 下方即可。
-        # Classic：优先找/建一个没有 DefView 的 WorkerW 当壁纸宿主；没有再
-        # 退回 DefView 内部、插到图标层下方。
         wallpaper_host = 0
-        if kind == "raised":
+        if kind == "raised-under-defview":
             parent = layers.host
             insert_after = layers.defview
             self._parent_kind = "raised"
-        elif kind == "wallpaper":
-            wallpaper_host = ensure_classic_wallpaper_host(
-                layers, logger=lambda tag, msg: self._say(msg)
-            )
-            if not wallpaper_host:
-                self._say("没有独立壁纸 WorkerW，换下一种挂法")
+            layered = True
+            wallpaper_host = layers.wallpaper
+        elif kind.startswith("classic-workerw"):
+            parent = int(plan.parent or 0)
+            if not parent or not user32.IsWindow(parent):
+                self._error = f"宿主 0x{parent:X} 不是活窗口"
                 return False
-            try:
-                layers = find_desktop_layers()
-            except DesktopHostUnavailable:
-                pass
-            parent = wallpaper_host
             # 壁纸 WorkerW 里可能还有系统壁纸子窗口；我们必须是它的最上层
             # 子窗口（仍然在图标层后面，因为图标在另一棵子树）。
             insert_after = HWND_TOP
             self._parent_kind = "wallpaper"
-        else:
+            layered = False
+            wallpaper_host = parent
+        else:                                   # defview-inner
             parent = layers.defview
             insert_after = layers.listview or HWND_BOTTOM
             self._parent_kind = "defview"
-        self._wallpaper_host = wallpaper_host
-        x, y = screen_to_client(parent, left, top)
+            layered = False
+            wallpaper_host = 0
 
-        # 分层只对 Raised 桌面（宿主无重定向表面）是必需的。经典桌面用
-        # 普通子窗口；再加 WS_EX_LAYERED 会被 DWM 当成独立合成层，压到
-        # 非分层的图标层上面（2026-12-11 用户截图）。
-        self._layered = layers.raised
+        self._wallpaper_host = wallpaper_host
+        self._layered = layered
+        try:
+            x, y = screen_to_client(parent, left, top)
+        except (DesktopHostUnavailable, OSError) as exc:
+            self._error = f"ScreenToClient 失败：{exc}"
+            return False
+
+        # 分层只对 Raised 桌面是必需的。经典桌面用普通子窗口；再加
+        # WS_EX_LAYERED 会被 DWM 当成独立合成层压到非分层图标层上面。
         ex = WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW
-        if self._layered:
+        if layered:
             ex |= WS_EX_LAYERED
         style = WS_CHILD | WS_VISIBLE
-        if not self._layered:
+        if not layered:
             style |= WS_CLIPSIBLINGS
+        ctypes.set_last_error(0)
         hwnd = user32.CreateWindowExW(
             ex, CLASS_NAME, "SeaPet", style,
             x, y, w, h, parent, None, _hinst, None,
@@ -359,9 +435,13 @@ class WallpaperLayer:
         self.hwnd = hwnd
         _instances[hwnd] = self
 
-        user32.SetWindowPos(hwnd, insert_after, x, y, w, h,
-                            SWP_NOACTIVATE | SWP_SHOWWINDOW)
-        if self._layered:
+        ctypes.set_last_error(0)
+        if not user32.SetWindowPos(hwnd, insert_after, x, y, w, h,
+                                   SWP_NOACTIVATE | SWP_SHOWWINDOW):
+            self._error = f"SetWindowPos 失败 err={ctypes.get_last_error()}"
+            self.close()
+            return False
+        if layered:
             # 255 = 完全不透明。分层标志本身就是上屏的前提，透明度只是副产品。
             user32.SetLayeredWindowAttributes(hwnd, 0, 255, LWA_ALPHA)
         self._init_surface(w, h)
@@ -373,10 +453,10 @@ class WallpaperLayer:
         lv_ex = (int(user32.GetWindowLongPtrW(layers.listview, GWL_EXSTYLE))
                  if layers.listview else 0)
         self._say(f"create hwnd=0x{hwnd:X} 屏幕矩形={self.screen_rect} "
-                  f"本地=({x},{y},{x + w},{y + h}) kind={self._parent_kind} "
+                  f"本地=({x},{y},{x + w},{y + h}) kind={kind} "
                   f"parent=0x{parent:X}({class_name(parent)}) "
                   f"insert=0x{insert_after:X}({insert_name}) "
-                  f"layered={int(self._layered)} "
+                  f"layered={int(layered)} "
                   f"raised={int(layers.raised)} wallpaper=0x{layers.wallpaper:X} "
                   f"defview_ex=0x{dv_ex:X} listview_ex=0x{lv_ex:X}")
         return True
@@ -388,25 +468,37 @@ class WallpaperLayer:
         层级、句柄、IsWindowVisible 全对但屏幕零像素的情况真实存在
         （2026-12-17 用户机器），只有像素能识破。桌面被窗口挡满、
         找不到空处时返回 True，交给结构校验。
+
+        采样点必须避开桌面图标：SysListView32 铺满整块桌面，WindowFromPoint
+        分不出「空桌面」和「图标」；点落在图标上时品红被图标盖住，自检会
+        永远失败（2026-12-19 实测：整理后中点压到图标，海景每 2 秒重建一次）。
+        所以候选点按图标矩形排除，并依次多试几个，任一个读到品红就算通过。
         """
         if not self._size[0] or not self._screen_dc:
             return False
         pts = self._sample_points()
         if not pts:
             return True
-        sx, sy = pts[len(pts) // 2]
         w, h = self._size
-        lx, ly = sx - self.screen_rect[0], sy - self.screen_rect[1]
-        img = Image.new("RGB", (w, h), (0, 0, 0))
-        ImageDraw.Draw(img).rectangle([lx - 30, ly - 30, lx + 30, ly + 30],
-                                      fill=PROBE_RGB)
-        self.set_image(img, repaint=True)
-        time.sleep(0.15)
         checks = ((0, 0), (10, 10), (-10, -10), (0, 14), (14, 0))
-        hit = sum(1 for dx, dy in checks
-                  if self._screen_is(sx + dx, sy + dy, PROBE_RGB))
+        # 均匀取最多 3 个候选点：避免都落在同一小块被遮挡区域
+        step = max(1, len(pts) // 3)
+        candidates = [pts[i] for i in range(0, len(pts), step)][:3]
+        ok = False
+        for sx, sy in candidates:
+            lx, ly = sx - self.screen_rect[0], sy - self.screen_rect[1]
+            img = Image.new("RGB", (w, h), (0, 0, 0))
+            ImageDraw.Draw(img).rectangle([lx - 30, ly - 30, lx + 30, ly + 30],
+                                          fill=PROBE_RGB)
+            self.set_image(img, repaint=True)
+            time.sleep(0.15)
+            hit = sum(1 for dx, dy in checks
+                      if self._screen_is(sx + dx, sy + dy, PROBE_RGB))
+            if hit >= 3:
+                ok = True
+                break
         self.set_image(Image.new("RGB", (w, h), (0, 0, 0)), repaint=True)
-        return hit >= 3
+        return ok
 
     def _screen_is(self, x: int, y: int, rgb: tuple[int, int, int]) -> bool:
         if not self._screen_dc:
@@ -418,16 +510,30 @@ class WallpaperLayer:
 
     def _sample_points(self) -> list[tuple[int, int]]:
         left, top, right, bottom = self.screen_rect
+        icons = self._icon_rects()
+        pad = 18
         out: list[tuple[int, int]] = []
         y = top + 60
         while y < bottom - 60 and len(out) < 24:
             x = left + 60
             while x < right - 60 and len(out) < 24:
-                if self._is_desktop_point(x, y):
+                if (self._is_desktop_point(x, y)
+                        and not any(r[0] - pad <= x <= r[2] + pad
+                                    and r[1] - pad <= y <= r[3] + pad
+                                    for r in icons)):
                     out.append((x, y))
                 x += 120
             y += 120
         return out
+
+    def _icon_rects(self) -> list[tuple[int, int, int, int]]:
+        """桌面图标占的屏幕矩形（含文字标签）。读不到就当没有图标。"""
+        try:
+            from .icons import DesktopIcons
+            with DesktopIcons() as icons:
+                return [(i.left, i.top, i.right, i.bottom) for i in icons.items()]
+        except Exception:                            # noqa: BLE001
+            return []
 
     @staticmethod
     def _is_desktop_point(x: int, y: int) -> bool:
@@ -440,12 +546,24 @@ class WallpaperLayer:
             h = user32.GetParent(h)
         return False
 
-    def close(self) -> None:
+    def close(self, repaint_desktop: bool = False) -> None:
+        """销毁画布。`repaint_desktop=True` 时再让 Explorer 把壁纸重画一遍。
+
+        为什么需要：画布窗口销毁后，Explorer 的壁纸层会保留我们的最后一帧，
+        不主动重设壁纸的话桌面就一直挂着桌宠的画面（2026-12-13 实测）。
+        只有场景真正结束（退出/关闭海景/换主题）才传 True；内部换方案不传。
+        """
+        had_window = bool(self.hwnd and user32.IsWindow(self.hwnd))
         self._release_surface()
         if self.hwnd and user32.IsWindow(self.hwnd):
             _instances.pop(self.hwnd, None)
             user32.DestroyWindow(self.hwnd)
         self.hwnd = 0
+        if repaint_desktop and had_window:
+            try:
+                refresh_desktop_wallpaper(self._log)
+            except Exception:                        # noqa: BLE001
+                pass
 
     @property
     def alive(self) -> bool:
@@ -681,53 +799,71 @@ class WallpaperLayer:
             return False, f"矩形偏移 {rect} ≠ {want}"
         return True, f"ok z={mine} (parent={class_name(parent)}) rect={rect}"
 
+    def _rebuild_after_loss(self) -> bool:
+        """宿主丢了/换了：记下这条方案失败，整块销毁并重新探测选路。"""
+        if self._plan is not None:
+            self._bad_kinds.add(self._plan.kind)
+        self.close()
+        return self.create()
+
     def repair(self) -> bool:
         ok, reason = self.verify()
         if ok:
             return True
         self._say(f"repair 触发：{reason}")
         if not self.alive:
-            self.close()
-            return self.create()
+            return self._rebuild_after_loss()
         try:
             layers = find_desktop_layers()
         except DesktopHostUnavailable:
-            return False
+            return self._rebuild_after_loss()
         # WorkerW 可能比我们晚生成（Explorer 重启后、换壁纸后都有可能），
         # 它一出现就会插到 DefView 下面把我们挤下去 —— 先补它，再抢回位置。
         if layers.raised:
             ensure_wallpaper_host(layers, self._log)
-            layers = find_desktop_layers()
+            try:
+                layers = find_desktop_layers()
+            except DesktopHostUnavailable:
+                return self._rebuild_after_loss()
+        parent = user32.GetParent(self.hwnd)
         left, top, right, bottom = self.screen_rect
         if self._parent_kind == "wallpaper":
-            host = ensure_classic_wallpaper_host(
-                layers, logger=lambda tag, msg: self._say(msg)
-            )
-            if not host:
-                return False
-            self._wallpaper_host = host
+            host = self._wallpaper_host
+            if not host or not user32.IsWindow(host) or parent != host:
+                return self._rebuild_after_loss()
             parent_target = host
             insert_after = HWND_TOP
-        elif layers.raised:
+        elif self._parent_kind == "raised":
+            if not layers.raised:
+                return self._rebuild_after_loss()
             parent_target = layers.host
             insert_after = layers.defview
         else:
             parent_target = layers.defview
             insert_after = layers.listview or HWND_BOTTOM
-        parent = user32.GetParent(self.hwnd)
         if parent != parent_target:
             # verify 里父窗口不对时只会报错；这里必须真正换回来，否则永远修不好。
+            ctypes.set_last_error(0)
             if not user32.SetParent(self.hwnd, parent_target):
-                return False
+                self._say(f"repair SetParent 失败 err={ctypes.get_last_error()}")
+                return self._rebuild_after_loss()
             self._say(f"repair 换父窗口 0x{(parent or 0):X} → 0x{parent_target:X}")
-        x, y = screen_to_client(parent_target, left, top)
+        try:
+            x, y = screen_to_client(parent_target, left, top)
+        except (DesktopHostUnavailable, OSError):
+            return self._rebuild_after_loss()
         ok = bool(user32.SetWindowPos(
             self.hwnd, insert_after, x, y, right - left, bottom - top,
             SWP_NOACTIVATE | SWP_SHOWWINDOW,
         ))
-        if ok:
-            self.repaint()
-        return ok
+        if not ok:
+            return False
+        ok2, why2 = self.verify()
+        if not ok2:
+            self._say(f"repair 后仍异常：{why2} → 整块重建")
+            return self._rebuild_after_loss()
+        self.repaint()
+        return True
 
     # ---------- 诊断 ----------
     def state(self) -> LayerState:
@@ -752,5 +888,14 @@ class WallpaperLayer:
         return LayerState(ok, self.hwnd, z, dev, rect, note)
 
     def _say(self, message: str) -> None:
-        if self._log:
-            self._log("layer", message)
+        if not self._log:
+            return
+        now = time.monotonic()
+        last, dropped = self._said.get(message, (0.0, 0))
+        if last and now - last < 30.0:
+            self._said[message] = (last, dropped + 1)
+            return
+        self._said[message] = (now, 0)
+        if dropped:
+            message = f"{message}（同日志已省略 {dropped} 次）"
+        self._log("layer", message)

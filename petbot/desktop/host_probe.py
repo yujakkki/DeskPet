@@ -19,7 +19,8 @@
 1. **认结构 + 认归属**：只有「里面没有 DefView」且「属于 explorer.exe」的
    `WorkerW` 才配当壁纸宿主。第三方壁纸软件的 `WorkerW` 一律降权。
 2. **排好序的选路表**：`plan_strategies()` 按「最稳 → 最保底」给出方案，
-   最后一级是独立顶层分层窗口，**一定能上屏**（代价是图标会压在上面）。
+   最后一级是挂进 DefView 内部（会被裁剪）；**不做顶层挖洞兜底**
+   （2026-12-17 用户明确否掉：洞周围会露出原系统壁纸）。
 3. **可追溯**：`record_report()` 把每次探测写进 `logs/desktop-YYYYMMDD.jsonl`，
    以后遇到同类问题直接看这份记录就知道当时桌面是什么结构、选中了哪条路。
 
@@ -55,7 +56,6 @@ STRATEGY_RANK = {
     "classic-workerw-toplevel": 30,
     "spawn-workerw": 40,
     "defview-inner": 50,
-    "toplevel": 90,
 }
 
 
@@ -200,7 +200,7 @@ class DesktopReport:
 
 @dataclass(frozen=True)
 class HostPlan:
-    """一条挂载方案。`parent` 是 `CreateWindowEx` 的父窗口（0 = 独立顶层）。"""
+    """一条挂载方案。`parent` 是 `CreateWindowEx` 的父窗口（spawn-workerw 为 0）。"""
 
     kind: str
     parent: int
@@ -375,8 +375,8 @@ def ensure_wallpaper_worker(raised: bool = False, logger=None,
 def plan_strategies(report: DesktopReport) -> list[HostPlan]:
     """把桌面结构翻译成一张**排好序**的挂载方案表。
 
-    顺序就是「最稳 → 最保底」：前面的方案画质/层级最正确，后面的方案
-    牺牲一点观感换来「一定能看见」。调用方按顺序试，第一个成功的就用它。
+    顺序就是「最稳 → 最保底」：前面的方案画质/层级最正确，调用方按顺序试，
+    第一个成功的就用它。不做顶层挖洞兜底（用户 2026-12-17 已否）。
     """
     plans: list[HostPlan] = []
 
@@ -395,20 +395,24 @@ def plan_strategies(report: DesktopReport) -> list[HostPlan]:
                 "Raised 桌面：挂 Progman，插到 DefView 正下方（系统壁纸层之上）",
             ))
 
-        # Progman 下的 WorkerW 比顶层更贴近图标层，优先；同级按 z 序。
-        workers = sorted(report.eligible_workers, key=lambda w: (w.top_level, w.z))
-        for w in workers:
-            kind = "classic-workerw-toplevel" if w.top_level else "classic-workerw-child"
-            plans.append(HostPlan(
-                kind, w.hwnd, HWND_TOP, False,
-                f"Classic 壁纸 WorkerW 0x{w.hwnd:X}（{w.reason}）",
-            ))
+        # Classic 桌面才需要挑独立壁纸 WorkerW（Raised 的壁纸层是 Progman
+        # 下的子 WorkerW，顶层 WorkerW 与桌面无关，别拿来试）。
+        if not report.raised:
+            # Progman 下的 WorkerW 比顶层更贴近图标层，优先；同级按 z 序。
+            workers = sorted(report.eligible_workers, key=lambda w: (w.top_level, w.z))
+            for w in workers:
+                kind = ("classic-workerw-toplevel" if w.top_level
+                        else "classic-workerw-child")
+                plans.append(HostPlan(
+                    kind, w.hwnd, HWND_TOP, False,
+                    f"Classic 壁纸 WorkerW 0x{w.hwnd:X}（{w.reason}）",
+                ))
 
-        if not report.eligible_workers:
-            plans.append(HostPlan(
-                "spawn-workerw", 0, 0, False,
-                "给 Progman 发 0x052C 让 Explorer 建出壁纸 WorkerW",
-            ))
+            if not report.eligible_workers:
+                plans.append(HostPlan(
+                    "spawn-workerw", 0, 0, False,
+                    "给 Progman 发 0x052C 让 Explorer 建出壁纸 WorkerW",
+                ))
 
         if report.defview:
             plans.append(HostPlan(
@@ -417,10 +421,6 @@ def plan_strategies(report: DesktopReport) -> list[HostPlan]:
                 "兜底：挂进 DefView 内部，插到图标下方（会被 DefView 裁剪）",
             ))
 
-    plans.append(HostPlan(
-        "toplevel", 0, HWND_BOTTOM, True,
-        "最终兜底：独立顶层分层窗口贴在桌面之上，图标格子处用色键挖洞透出图标",
-    ))
     return plans
 
 
