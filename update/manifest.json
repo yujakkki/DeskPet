@@ -1,8 +1,8 @@
 {
-  "version": "1.2.9",
-  "released": "2026-12-17",
-  "notes": "海景挂载改为逐方案像素自检：建完立刻读屏验证，验不过自动换下一种，全部验不过就不显示并重试；宠物站位朝向按图标位置自动翻转",
-  "page": "https://github.com/yujakkki/DeskPet/releases/tag/v1.2.9",
+  "version": "1.3.0",
+  "released": "2026-12-19",
+  "notes": "壁纸层宿主重构：多候选选路、轻量校验与退避重建；推广站换 Not Gwen 待机动画",
+  "page": "https://github.com/yujakkki/DeskPet/releases/tag/v1.3.0",
   "pan": "https://pan.quark.cn/s/50e9ee2644c9?pwd=PKvk",
   "mirrors": [
     "https://ghproxy.net/https://raw.githubusercontent.com/yujakkki/DeskPet/master/",
@@ -14,17 +14,27 @@
   "packs": [
     {
       "kind": "delta",
-      "base": "1.2.8",
-      "url": "update/packs/DeskPet-1.2.9-delta.zip",
-      "size": 52065,
-      "sha256": "aca718d853bfeb28ea476958e16ecb567c838010b9dedea0784b70828afd5b7b",
+      "base": "1.2.3",
+      "url": "update/packs/DeskPet-1.3.0-delta-1.2.3.zip",
+      "size": 6689117,
+      "sha256": "61f2c73cb4fd9ce1330aaac227c5bd3f4ce10fcc37078399a3cc0a57cfc7e5b5",
+      "deletes": [
+        "petbot/ui/_easter.py"
+      ]
+    },
+    {
+      "kind": "delta",
+      "base": "1.2.9",
+      "url": "update/packs/DeskPet-1.3.0-delta.zip",
+      "size": 71446,
+      "sha256": "3194668ff9d1c5f392eb938763b53e7867fcc96b4e3513b1d578e3aeab309464",
       "deletes": []
     },
     {
       "kind": "code",
-      "url": "https://github.com/yujakkki/DeskPet/releases/download/v1.2.9/DeskPet-1.2.9-code.zip",
-      "size": 27188146,
-      "sha256": "b81f42ee9a4c7c8d857f288b77ac629bc59b9cc5020daa4000619763d6aa3f55"
+      "url": "https://github.com/yujakkki/DeskPet/releases/download/v1.3.0/DeskPet-1.3.0-code.zip",
+      "size": 27191079,
+      "sha256": "dbab040468219d256431940f073639bc42b7505a5fcb99dea183ad0197e746aa"
     }
   ]
 }
